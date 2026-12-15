@@ -92,9 +92,11 @@ class MonitorEngine(
         self._collection_tasks: dict[int, asyncio.Task] = {}  # 一次性关键词采集
         self._content_download_tasks: dict[int, asyncio.Task] = {}  # 监控作品媒体下载协程
         self._canceled_content_downloads: set[int] = set()          # 用户显式取消的单条监控下载 id
-        self._last_acct_check = 0.0   # 启动后首轮校验，不沿用历史“正常”状态
-        self._last_shipinhao_check = 0.0  # 视频号独立高频保活计时
+        self._last_acct_check = 0.0   # 最近一次巡检数据库到期账号的时间(monotonic)
+        self._last_shipinhao_check = 0.0  # 兼容保留字段；各平台到期统一按持久化时间戳计算
         self._pending_account_checks: set[int] = set()
+        self._keepalive_attempt_cooldown: dict[int, float] = {}
+        self._bili_browser_refresh_at: dict[int, float] = {}
         self._geo_checked: dict = {}          # account_id -> 已校验过地区的代理(避免重复探测)
         self.risk = RiskController(cfg)
         self._last_risk_prune_day = None
@@ -134,6 +136,39 @@ class MonitorEngine(
             ):
                 return True
         return False
+
+    def _xhs_effective_read_mode(self, identity_or_account=None) -> str:
+        """解析小红书实际读取模式(hybrid/api/browser)；发布主号与 AdsPower 账号强制走浏览器。"""
+        if self._xhs_browser_reads_enabled(identity_or_account):
+            return "browser"
+        configured = str(getattr(self.cfg.engine, "xhs_read_mode", "hybrid") or "hybrid").strip().lower()
+        if configured not in {"hybrid", "api", "browser"}:
+            configured = "hybrid"
+        if configured == "browser":
+            return "browser" if callable(getattr(self.browser, "visible_page", None)) else "api"
+        return configured
+
+    def _rednote_effective_read_mode(self, identity_or_account=None) -> str:
+        """解析海外小红书实际读取模式(hybrid/api/browser)；发布主号与 AdsPower 账号强制走浏览器。"""
+        configured = str(getattr(self.cfg.engine, "rednote_read_mode", "hybrid") or "hybrid").strip().lower()
+        if configured not in {"hybrid", "api", "browser"}:
+            configured = "hybrid"
+        if identity_or_account is not None and callable(getattr(self.browser, "visible_page", None)):
+            resolver = getattr(self.browser, "effective_browser_backend", None)
+            if callable(resolver):
+                try:
+                    if resolver(identity_or_account) == "adspower":
+                        return "browser"
+                except Exception:
+                    pass
+            elif str(getattr(identity_or_account, "browser_backend", "") or "").strip().lower() == "adspower":
+                return "browser"
+            if (
+                bool(getattr(self.cfg.engine, "xhs_publish_role_force_browser", True))
+                and str(getattr(identity_or_account, "account_role", "") or "").strip().lower() == "publish"
+            ):
+                return "browser"
+        return configured
 
     def _twitter_effective_read_mode(self, identity_or_account=None) -> str:
         """解析 X (Twitter) 实际读取模式；发布主号与 AdsPower 账号默认走隔离浏览器，避免与裸 HTTP 混跑。"""
@@ -415,14 +450,17 @@ class MonitorEngine(
             yield account
 
     async def _guarded_read_dict(self, account_id, kind: OperationKind,
-                                 fallback_key: str, operation) -> dict:
+                                 fallback_key: str, operation, *,
+                                 interactive_read: bool = False) -> dict:
         """Run one read through its budget and persist the logical outcome."""
-        decision = self.risk.preflight(account_id, kind)
+        decision = self.risk.preflight(
+            account_id, kind, interactive_read=interactive_read)
         if not decision.allowed:
             return {
                 "ok": True,
                 "skipped": True,
                 "reason": decision.reason,
+                "signal": decision.signal,
                 "next_allowed_at": (
                     decision.next_allowed_at.isoformat()
                     if decision.next_allowed_at else None),
@@ -430,12 +468,14 @@ class MonitorEngine(
         try:
             async with self._operation_guard(
                     account_id, kind, fallback_key=fallback_key):
-                decision = self.risk.preflight(account_id, kind)
+                decision = self.risk.preflight(
+                    account_id, kind, interactive_read=interactive_read)
                 if not decision.allowed:
                     return {
                         "ok": True,
                         "skipped": True,
                         "reason": decision.reason,
+                        "signal": decision.signal,
                         "next_allowed_at": (
                             decision.next_allowed_at.isoformat()
                             if decision.next_allowed_at else None),
