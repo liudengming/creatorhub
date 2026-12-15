@@ -13,6 +13,7 @@ from sqlalchemy import func, or_
 from sqlmodel import select
 
 from app import runtime as app_runtime
+from app.services.account_works import AccountWorkWriter
 from app.browser import fetch_account_works, fetch_douyin_account_works_api
 from app.db import get_session
 from app.models import AccountStatSnapshot, AccountWork, CommentRecord, DanmakuRecord, DouyinAccount, FollowEdge
@@ -385,19 +386,10 @@ async def sync_account_works(account_id: int, async_mode: bool = False):
         now = datetime.utcnow()
         added = 0
         with get_session() as s:
-            for w in items:
-                existing = s.exec(select(AccountWork).where(
-                    AccountWork.account_id == account_id,
-                    AccountWork.item_id == w["item_id"])).first()
-                if existing:
-                    for k, v in w.items():
-                        setattr(existing, k, v)
-                    existing.fetched_at = now
-                    s.add(existing)
-                else:
-                    s.add(AccountWork(platform=platform, account_id=account_id,
-                                      fetched_at=now, **w))
-                    added += 1
+            writer = AccountWorkWriter(s, account_id, platform, now)
+            for work in items:
+                _, created = writer.upsert(work)
+                added += int(created)
             acc_row = s.get(DouyinAccount, account_id)
             if acc_row is not None:
                 all_works = s.exec(

@@ -15,10 +15,7 @@ from app.browser.storage_state import capture_context_storage_state, merge_state
 from app.db import get_session
 from app.models import AccountActionTask, CommentTask, DouyinAccount, PublishTask
 from app.progress_hub import progress_hub
-from app.windowing import CHROMIUM_WINDOW_CLASSES, bring_window_to_front, capture_window_snapshot
-
-
-_ACTIVE_LOGIN_STATUSES = {"opening", "waiting", "verification", "persisted"}
+from app.services.login_tasks import running
 
 
 def _login_task_state(*, status: str, platform: str,
@@ -32,14 +29,6 @@ def _login_task_state(*, status: str, platform: str,
         "account_id": account_id,
         **details,
     }
-
-
-def _active_login_task() -> tuple[str, dict] | None:
-    """Return the most recently started interactive login that still owns a window."""
-    for task_id, state in reversed(list(app_runtime.login_tasks.items())):
-        if str(state.get("status") or "") in _ACTIVE_LOGIN_STATUSES:
-            return task_id, state
-    return None
 
 
 def _schedule_dead_lease_reap(account_id: int, lease: "_OpenBrowserLease") -> None:
@@ -109,69 +98,27 @@ async def close_open_browser_for_account(
     return closed
 
 
-def _login_scope_label(platform: str, creator: bool) -> str:
-    label = {
-        "xhs": "小红书",
-        "rednote": "海外小红书",
-        "kuaishou": "快手",
-        "shipinhao": "视频号",
-        "tiktok": "TikTok",
-        "bilibili": "哔哩哔哩",
-        "instagram": "Instagram",
-        "twitter": "Twitter",
-        "facebook": "Facebook",
-        "youtube": "YouTube",
-        "douyin": "抖音",
-    }.get(platform, platform or "平台")
-    return f"{label}创作者" if creator else label
-
-
-async def _reuse_or_reject_interactive_login(
-        platform: str, creator: bool, account_id: int | None = None,
-) -> dict | None:
-    """Refocus duplicate login clicks; reject a different login instead of queueing forever."""
-    open_account_ids = _active_open_browser_account_ids()
-    if open_account_ids:
-        account_text = "、".join(str(value) for value in open_account_ids[:4])
-        raise HTTPException(
-            409,
-            "已有账号浏览器窗口打开"
-            f"（账号 {account_text}），扫码登录会被可见窗口队列阻塞。"
-            "请先关闭已打开的指纹浏览器窗口，再点击添加账号。",
-        )
-
-    active = _active_login_task()
-    if active is None:
-        return None
-    task_id, state = active
-    same_login = (
-        str(state.get("platform") or "") == platform
-        and bool(state.get("creator")) == bool(creator)
-        and state.get("account_id") == account_id
-    )
-    if not same_login:
-        active_label = _login_scope_label(
-            str(state.get("platform") or ""), bool(state.get("creator")))
-        raise HTTPException(
-            409,
-            f"已有{active_label}扫码登录窗口正在等待操作。"
-            "请先在该窗口完成登录或将其关闭，再启动新的登录。",
-        )
-
-    # A repeated click usually means the existing Chromium window is behind the
-    # dashboard. Raise it instead of creating a second task that waits forever.
-    snapshot = capture_window_snapshot(CHROMIUM_WINDOW_CLASSES)
-    title_hint = _login_scope_label(platform, creator).replace("创作者", "")
-    await asyncio.to_thread(
-        bring_window_to_front, snapshot, CHROMIUM_WINDOW_CLASSES,
-        title_hint, 1.0,
-    )
-    return {
-        "task_id": task_id,
-        "status": state.get("status", "waiting"),
-        "reused": True,
-        "hint": "已有扫码登录窗口，已尝试将它切换到前台",
-    }
+def reuse_or_reject_login(platform: str, creator: bool, account_id: int | None, *, remote: bool):
+    """A saved account has one pending or active login across both modes."""
+    if account_id is not None and account_id in _active_open_browser_account_ids():
+        raise HTTPException(409, "该账号的浏览器窗口已打开，请先关闭再扫码")
+    for task in running.values():
+        state = task.state
+        same_account = account_id is not None and account_id in (task.account_id, state["account_id"])
+        same_scope = state["platform"] == platform and state["creator"] == creator
+        same_local = not remote and not task.remote and same_scope and task.account_id == account_id
+        if same_local and not task.cancelling:
+            focus = getattr(app_runtime.browser, "focus_login_context", None)
+            if callable(focus) and task.browser_key is not None:
+                asyncio.create_task(focus(task.browser_key))
+            return {
+                "task_id": task.id, "status": state["status"], "reused": True,
+                "queue_position": state.get("queue_position"),
+                "hint": "该扫码任务已发起，请继续等待或在已打开的窗口扫码",
+            }
+        if same_account:
+            raise HTTPException(409, "该账号已有扫码任务，请完成或取消后再试")
+    return None
 
 
 class _OpenBrowserLease:

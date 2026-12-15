@@ -1,7 +1,9 @@
 """十一平台交互式扫码/窗口登录流程编排与指纹前置校验。"""
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, suppress
+import asyncio
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 import json
@@ -16,9 +18,8 @@ from app.account_merge import (
     duplicate_platform_account_ids,
     reconcile_platform_accounts,
 )
-from app.browser import interactive_bilibili_login, interactive_channels_login, interactive_creator_login, interactive_facebook_login, interactive_instagram_login, interactive_ks_creator_login, interactive_ks_login, interactive_login, interactive_rednote_creator_login, interactive_rednote_login, interactive_tiktok_login, interactive_twitter_login, interactive_xhs_creator_login, interactive_xhs_login, interactive_youtube_login
 from app.browser.backends import ACCOUNT_BROWSER_BACKENDS, LOCAL_BACKEND
-from app.browser.manager import format_browser_launch_error
+from app.browser.manager import _bridge_cookies, format_browser_launch_error
 from app.browser.ip_fingerprint import derive_ip_fingerprint
 from app.db import get_session
 from app.models import DouyinAccount
@@ -35,12 +36,17 @@ from app.profiles import (
     reserve_proxy_from_pool,
     resolve_pool_proxy_row,
 )
-from app.risk import OperationKind
 from app.services import account_profiles as account_profiles_service
 from app.services import browser_runtimes as browser_runtimes_service
-from app.services import login_sessions as login_sessions_service
+from app.services.login_strategies import login_strategy
+from app.services.login_tasks import (
+    LoginStatus, RemoteInteraction, reserve_merge_accounts, running, set_status,
+    wait_for_finished_account_logins,
+)
 from app.services import proxies as proxies_service
 
+
+_merge_lock = asyncio.Lock()
 
 async def _run_login(task_id: str, creator: bool = False, account_id: int | None = None,
                      platform: str = "douyin", proxy_choice: str = "auto",
@@ -48,19 +54,27 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                      browser_runtime_id: str = "",
                      fingerprint_overrides: dict | None = None,
                      external_profile_id: str = "",
-                     external_profile_name: str = ""):
+                     external_profile_name: str = "",
+                     interaction: RemoteInteraction | None = None):
     """扫码登录。多账号隔离模型:一账号=一持久 profile。
     - 传 account_id:登录进该账号自己的 profile(重新登录/补创作者登录)。
     - 不传:用「临时 profile」登录,**只有登录成功才建账号**;关窗/超时/取消都不留残号。"""
     import os
     import shutil
     from app.browser import Identity, generate_identity_fields
-    app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
-        status="waiting", platform=platform, creator=creator,
-        account_id=account_id)
     fresh_account = account_id is None
     acc_id = account_id
     tmp_profile = ""
+    original_identity = None
+    expected_identity = None
+    expected_revision = None
+    verified_cookies = []
+    identity = None
+    context_pins = ExitStack()
+    fresh_account_lock = None
+    login_context_started = False
+    cancelled = False
+    strategy = login_strategy(platform, creator)
     proxy = ""
     proxy_reservation_key = ""
     new_fields = None
@@ -85,10 +99,8 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
         if account_id:
             with get_session() as s:
                 acc = s.get(DouyinAccount, account_id)
-                if not acc:
-                    app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
-                        status="error", platform=platform, creator=creator,
-                        account_id=account_id, error="账号不存在")
+                if not acc or acc.platform != platform:
+                    set_status(task_id, LoginStatus.ERROR, error="账号不存在")
                     return
                 ensure_identity(acc, app_runtime.cfg, session=s, assign_proxy=False)
                 proxy_warnings = inspect_account_proxy_risk(
@@ -103,6 +115,12 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                 s.add(acc); s.commit(); s.refresh(acc)
                 identity = app_runtime.browser.identity_for(acc)
                 acc_id = acc.id
+                if interaction is not None:
+                    expected_identity = (acc.sec_uid, acc.douyin_id)
+                    expected_revision = acc.login_revision
+                    original_identity = identity
+                    tmp_profile = allocate_profile_dir(app_runtime.cfg.engine.profiles_dir)
+                    identity = replace(identity, account_id=None, profile_dir=tmp_profile, bridge_states=())
         else:
             acc_id = None
             new_fields = generate_identity_fields(platform=platform)
@@ -207,136 +225,47 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
         is_adspower_login = (
             app_runtime.browser.effective_browser_backend(identity) == "adspower"
         )
-        app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
-            status="opening", platform=platform, creator=creator,
-            account_id=account_id, environment=login_environment,
+        if interaction is not None and is_adspower_login:
+            raise HTTPException(409, "AdsPower 环境请使用本机扫码")
+        set_status(task_id, LoginStatus.OPENING, environment=login_environment,
             hint=(
                 "正在调用 AdsPower 启动环境窗口（首次启动新内核或代理检测可能需要 10~90 秒，请稍候）…"
                 if is_adspower_login else "正在启动独立浏览器窗口，请稍候…"
             ),
             warning=proxy_warning)
 
-        # 2) 在统一账号/网络入口内扫码，避免与后台任务并行占用 profile。
-        @asynccontextmanager
-        async def _login_guard():
-            if app_runtime.engine is None:
-                yield None
-                return
-            async with app_runtime.engine.operation_guard(
-                    account_id, OperationKind.LOGIN,
-                    fallback_key=f"login:{task_id}",
-                    operation_target=identity) as guarded:
-                yield guarded
+        # Keep interactive profiles out of background eviction for the entire task.
+        task = running.get(task_id)
+        if task is not None:
+            task.browser_key = identity.key
+        pin_context = getattr(app_runtime.browser, "pin_login_context", None)
+        if callable(pin_context):
+            context_pins.enter_context(pin_context(identity.key))
 
-        async with _login_guard():
-            if is_adspower_login:
-                # 先真正拉起并附着 AdsPower CDP，再把前端状态切换为 waiting("浏览器已打开")
-                await app_runtime.browser.open_headed(identity, foreground=True)
-                login_environment = app_runtime.browser.environment_snapshot(identity, headless=False)
-                if proxy_warning and isinstance(login_environment, dict):
-                    login_environment = {**login_environment, "proxy_warning": proxy_warning}
-            app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
-                status="waiting", platform=platform, creator=creator,
-                account_id=account_id, environment=login_environment,
-                warning=proxy_warning)
-            if platform == "xhs":
-                reauth_options = {"force_reauth": True} if account_id else {}
-                if creator:
-                    ok, state_json, nickname = await interactive_xhs_creator_login(
-                        app_runtime.browser, identity, **reauth_options)
-                else:
-                    async def _xhs_verification_status(url: str) -> None:
-                        low = str(url).lower()
-                        verification = any(marker in low for marker in (
-                            "/website-login/captcha", "/website-login/error",
-                            "error_code=300011", "error_code=300012",
-                            "error_code=300013", "error_code=300015",
-                            "redcaptcha", "captcha-verify",
-                        ))
-                        app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
-                            status=("verification" if verification else "waiting"),
-                            platform=platform,
-                            creator=creator, account_id=account_id,
-                            hint=(("当前账号 Profile 收到小红书设备安全验证；"
-                                   "自动任务已暂停，请只在当前可见窗口按平台提示"
-                                   "完成人工验证；系统不会自动重试或绕过验证页")
-                                  if verification else
-                                  "设备验证页已解除，请在当前小红书页面完成登录"),
-                            environment=login_environment,
-                        )
-                    reauth_options["status_callback"] = _xhs_verification_status
-                    ok, state_json, nickname = await interactive_xhs_login(
-                        app_runtime.browser, identity, timeout_seconds=300,
-                        **reauth_options)
-            elif platform == "kuaishou":
-                reauth_options = {"force_reauth": True} if account_id else {}
-                if creator:
-                    ok, state_json, nickname = await interactive_ks_creator_login(
-                        app_runtime.browser, identity, **reauth_options)
-                else:
-                    ok, state_json, nickname = await interactive_ks_login(
-                        app_runtime.browser, identity, **reauth_options)
-            elif platform == "shipinhao":
-                reauth_options = {"force_reauth": True} if account_id else {}
-                ok, state_json, nickname = await interactive_channels_login(
-                    app_runtime.browser, identity, **reauth_options)
-            elif platform == "tiktok":
-                reauth_options = {"force_reauth": True} if account_id else {}
-                ok, state_json, nickname = await interactive_tiktok_login(
-                    app_runtime.browser, identity, **reauth_options)
-            elif platform == "bilibili":
-                reauth_options = {"force_reauth": True} if account_id else {}
-                ok, state_json, nickname = await interactive_bilibili_login(
-                    app_runtime.browser, identity, **reauth_options)
-            elif platform == "rednote":
-                reauth_options = {"force_reauth": True} if account_id else {}
-                if creator:
-                    ok, state_json, nickname = await interactive_rednote_creator_login(
-                        app_runtime.browser, identity, **reauth_options)
-                else:
-                    async def _rn_verification_status(url: str) -> None:
-                        verification = (
-                            "/website-login/captcha" in str(url).lower()
-                            or "error_code=300012" in str(url).lower()
-                        )
-                        app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
-                            status=("verification" if verification else "waiting"),
-                            platform=platform,
-                            creator=creator, account_id=account_id,
-                            hint=(("当前账号收到海外小红书设备安全验证；"
-                                   "请在可见窗口按页面提示完成人工验证，系统不会自动绕过验证页")
-                                  if verification else
-                                  "安全验证已解除，请在当前海外小红书页面完成登录"),
-                            environment=login_environment,
-                        )
-                    reauth_options["status_callback"] = _rn_verification_status
-                    ok, state_json, nickname = await interactive_rednote_login(
-                        app_runtime.browser, identity, timeout_seconds=300,
-                        **reauth_options)
-            elif platform == "instagram":
-                reauth_options = {"force_reauth": True} if account_id else {}
-                ok, state_json, nickname = await interactive_instagram_login(
-                    app_runtime.browser, identity, **reauth_options)
-            elif platform == "twitter":
-                reauth_options = {"force_reauth": True} if account_id else {}
-                ok, state_json, nickname = await interactive_twitter_login(
-                    app_runtime.browser, identity, **reauth_options)
-            elif platform == "facebook":
-                reauth_options = {"force_reauth": True} if account_id else {}
-                ok, state_json, nickname = await interactive_facebook_login(
-                    app_runtime.browser, identity, **reauth_options)
-            elif platform == "youtube":
-                reauth_options = {"force_reauth": True} if account_id else {}
-                ok, state_json, nickname = await interactive_youtube_login(
-                    app_runtime.browser, identity, **reauth_options)
-            elif creator:
-                reauth_options = {"force_reauth": True} if account_id else {}
-                ok, state_json, nickname = await interactive_creator_login(
-                    app_runtime.browser, identity, **reauth_options)
-            else:
-                reauth_options = {"force_reauth": True} if account_id else {}
-                ok, state_json, nickname = await interactive_login(
-                    app_runtime.browser, identity, **reauth_options)
+        login_context_started = True
+        if is_adspower_login:
+            # 先真正拉起并附着 AdsPower CDP，再把前端状态切换为 waiting("浏览器已打开")
+            await app_runtime.browser.open_headed(identity, foreground=True)
+            login_environment = app_runtime.browser.environment_snapshot(identity, headless=False)
+            if proxy_warning and isinstance(login_environment, dict):
+                login_environment = {**login_environment, "proxy_warning": proxy_warning}
+        set_status(task_id, LoginStatus.WAITING, environment=login_environment,
+            warning=proxy_warning)
+        async def report_verification(required):
+            set_status(task_id, LoginStatus.VERIFICATION if required else LoginStatus.WAITING,
+                       hint=("请在当前登录页面按平台提示完成人工验证"
+                             if required else "安全验证已解除，请在当前页面完成登录"))
+
+        ok, state_json, nickname = await strategy.run(
+            app_runtime.browser, identity, reauth=bool(account_id),
+            interaction=interaction, on_verification=report_verification,
+        )
+        if ok and state_json and original_identity is not None:
+            set_status(task_id, LoginStatus.VALIDATING)
+            verified_cookies = await _verify_remote_relogin(
+                identity, strategy, expected_identity, state_json,
+                scope_cookies=creator and len(original_identity.bridge_states) > 1,
+            )
 
         # 浏览器已经完成实际后端选择；此时快照能反映系统 Chrome 或真实回退。
         login_environment = app_runtime.browser.environment_snapshot(identity, headless=False)
@@ -346,6 +275,8 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
 
         # 3) 仅在成功时落库
         if ok and state_json:
+            if interaction is not None:
+                set_status(task_id, LoginStatus.VALIDATING)
             is_xhs = platform == "xhs"
             is_rednote = platform == "rednote"
             is_tiktok = platform == "tiktok"
@@ -377,6 +308,9 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
             with get_session() as s:
                 if account_id:
                     acc = s.get(DouyinAccount, acc_id)
+                    if (acc is None or acc.platform != platform
+                            or (expected_revision is not None and acc.login_revision != expected_revision)):
+                        raise HTTPException(409, "账号已变更，请重新生成补登邀请")
                 else:
                     pool_row = resolve_pool_proxy_row(s, identity.proxy) if identity.proxy else None
                     acc = DouyinAccount(
@@ -438,7 +372,6 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                         fp_extra_args=new_fields.get("fp_extra_args", ""),
                         geo_lat=new_fields.get("geo_lat", 0.0),
                         geo_lon=new_fields.get("geo_lon", 0.0))
-                    s.add(acc); s.commit(); s.refresh(acc); acc_id = acc.id
                 if platform == "shipinhao":
                     # 视频号一套登录态即读取又发布,两处都写
                     acc.storage_state = state_json
@@ -491,17 +424,42 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                 acc.login_revision += 1
                 login_revision = acc.login_revision
                 acc.keepalive_note = "已更新登录信息"
-                s.add(acc); s.commit()
+                s.add(acc)
+                s.flush()
+                saved_account_id = acc.id
+                saved_identity = app_runtime.browser.identity_for(acc) if verified_cookies else None
+                s.commit()
+                acc_id = saved_account_id
+
+            if task is not None:
+                task.state["account_id"] = acc_id
+            if fresh_account:
+                lock_for = getattr(app_runtime.browser, "lock_for", None)
+                if callable(lock_for):
+                    lock = lock_for(f"acc:{acc_id}")
+                    await lock.acquire()
+                    fresh_account_lock = lock
+
+            if saved_identity is not None:
+                try:
+                    await app_runtime.browser.apply_committed_login_cookies(saved_identity, verified_cookies)
+                except Exception:
+                    logging.getLogger("creatorhub.login").exception(
+                        "远程补登已保存，浏览器会话将在下次打开时重试应用(account=%s)", acc_id)
 
             if fresh_account and acc_id is not None:
                 # Promote the successful temporary login identity/session to the
                 # new durable account id across all platforms so subsequent exit
                 # probes, profile enrichment, merges, and manual browser opens
                 # never collide with a lingering temporary `_anon:*` context.
+                if callable(pin_context):
+                    context_pins.enter_context(pin_context(acc_id))
                 rebound = getattr(app_runtime.browser, "rebind_context", None)
                 if callable(rebound):
                     await rebound(temporary_identity_key, acc_id)
                 identity.account_id = acc_id
+                if interaction is not None:
+                    identity.bridge_states = (state_json,)
 
             # 登录时已经选定并实际使用代理。先明确标记为“已绑定待检测”，
             # 再用同一个真实 BrowserContext 建立出口基线；探测失败不影响登录成功。
@@ -533,9 +491,7 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
 
             # 登录态已经持久化且账号已经落库：立即通知前端把账号显示出来。
             # 完整资料抓取可能还需数秒，不能让它阻塞“扫码成功”的交互反馈。
-            app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
-                status="persisted", platform=platform, creator=creator,
-                account_id=acc_id,
+            set_status(task_id, LoginStatus.PERSISTED, account_id=acc_id,
                 nickname=nickname or nm,
                 hint="扫码已确认，正在校验登录态并同步账号资料",
                 environment=login_environment,
@@ -552,19 +508,23 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                     acc_id, state_json, expected_revision=login_revision)   # best-effort
             # 全平台同号去重收敛:若用户在顶栏新建扫码了已存在的同一平台账号(如补创作者态或重复扫码)，
             # 自动将最新登录态收敛至原稳定账号 ID，避免同一平台账号产生两个并发轮询环境。
-            with get_session() as s:
-                duplicate_ids = duplicate_platform_account_ids(s, acc_id)
-            if len(duplicate_ids) > 1:
-                await browser_runtimes_service._close_runtime_accounts(duplicate_ids)
+            async with _merge_lock:
                 with get_session() as s:
-                    merged_accounts = reconcile_platform_accounts(
-                        s, platform=platform, account_id=acc_id)
-                if merged_accounts:
-                    cleanup_merged_profiles(
-                        merged_accounts, app_runtime.cfg.engine.profiles_dir)
-                    for merge in merged_accounts:
-                        if acc_id == merge.removed_id:
-                            acc_id = merge.kept_id
+                    duplicate_ids = duplicate_platform_account_ids(s, acc_id)
+                if len(duplicate_ids) > 1:
+                    await wait_for_finished_account_logins(duplicate_ids, task_id)
+                    with reserve_merge_accounts(duplicate_ids, task_id) as reserved:
+                        if reserved:
+                            await browser_runtimes_service._close_runtime_accounts(duplicate_ids)
+                            with get_session() as s:
+                                merged_accounts = reconcile_platform_accounts(
+                                    s, platform=platform, account_id=acc_id)
+                            if merged_accounts:
+                                cleanup_merged_profiles(
+                                    merged_accounts, app_runtime.cfg.engine.profiles_dir)
+                                for merge in merged_accounts:
+                                    if acc_id == merge.removed_id:
+                                        acc_id = merge.kept_id
 
             with get_session() as s:
                 acc = s.get(DouyinAccount, acc_id)
@@ -576,38 +536,23 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                     candidate_exit_ip=(acc.exit_ip or "") if acc else "",
                 )
                 final_warning = "；".join(final_warnings) or proxy_warning
-                app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
-                    status="confirmed", platform=platform, creator=creator,
-                    account_id=acc_id,
+                set_status(task_id, LoginStatus.CONFIRMED, account_id=acc_id,
                     nickname=acc.nickname if acc else (nickname or nm),
                     profile_status=profile_status,
                     environment=login_environment,
                     warning=final_warning)
         else:
-            if fresh_account and tmp_profile:   # 没建账号,清理临时 profile
-                try:
-                    await app_runtime.browser.close_context(identity.key)
-                except Exception:
-                    pass
-                shutil.rmtree(tmp_profile, ignore_errors=True)
-            app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
-                status="expired", platform=platform, creator=creator,
-                account_id=account_id, environment=login_environment)
+            set_status(task_id, LoginStatus.EXPIRED, environment=login_environment)
+    except asyncio.CancelledError:
+        cancelled = True
+        raise
     except Exception as e:
         _lg = logging.getLogger("creatorhub.login")
         if "VerificationRequired" in type(e).__name__ or "安全验证" in str(e):
             _lg.warning("账号登录需完成安全验证 [%s]: %s", platform, e)
         else:
             _lg.exception("交互式登录失败 [%s, account=%s]", platform, account_id)
-        if fresh_account and acc_id is None and tmp_profile:
-            try:
-                await app_runtime.browser.close_context(identity.key)
-            except Exception:
-                pass
-            shutil.rmtree(tmp_profile, ignore_errors=True)
-        app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
-            status="error", platform=platform, creator=creator,
-            account_id=account_id,
+        set_status(task_id, LoginStatus.ERROR,
             error=_friendly_login_error(
                 e,
                 platform=platform,
@@ -616,8 +561,47 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
             ),
             environment=login_environment)
     finally:
-        if proxy_reservation_key:
-            release_proxy_reservation(proxy_reservation_key)
+        discard_profile = bool(tmp_profile) and (
+            original_identity is not None or (fresh_account and acc_id is None)
+        )
+        try:
+            # A new remote account adopts its profile, but the login window
+            # itself has served its purpose after profile verification.
+            if identity is not None and (discard_profile or (interaction is not None and fresh_account)
+                                         or (cancelled and login_context_started)):
+                with suppress(Exception):
+                    await app_runtime.browser.close_context(identity.key)
+        finally:
+            context_pins.close()
+            if fresh_account_lock is not None:
+                fresh_account_lock.release()
+            if discard_profile:
+                shutil.rmtree(tmp_profile, ignore_errors=True)
+            if proxy_reservation_key:
+                release_proxy_reservation(proxy_reservation_key)
+
+
+async def _verify_remote_relogin(identity, strategy, expected, state, *, scope_cookies):
+    identity.bridge_states = (state,)
+    profile = await strategy.verify_profile(app_runtime.browser, identity)
+    for previous, current in zip(expected, (profile.get("sec_uid"), profile.get("douyin_id"))):
+        if previous and current:
+            if str(previous).strip() != str(current).strip():
+                raise HTTPException(409, "扫码账号与待补登账号不一致，请使用原账号")
+            break
+    else:
+        raise HTTPException(409, "无法核验扫码账号的平台 ID，请使用本机补登")
+
+    cookies = _bridge_cookies((state,))
+    if scope_cookies and strategy.creator_cookies:
+        cookies = [
+            cookie for cookie in cookies
+            if cookie.get("name") in strategy.creator_cookies
+            or cookie.get("domain", "").lstrip(".") == f"creator.{strategy.remote_host}"
+        ]
+    if not cookies:
+        raise HTTPException(409, "平台未返回可保存的登录会话，请重新扫码")
+    return cookies
 
 
 def _friendly_login_error(
@@ -629,6 +613,8 @@ def _friendly_login_error(
 ) -> str:
     """Translate raw Playwright/Chromium network errors into actionable Chinese hints."""
     from ..browser.adspower import AdsPowerError, AdsPowerUnavailableError
+    if isinstance(exc, HTTPException):
+        return str(exc.detail)
     raw = str(exc or "").strip()
     if isinstance(exc, (AdsPowerError, AdsPowerUnavailableError)):
         return raw or "AdsPower 连接或启动环境失败，请确认 AdsPower 客户端已启动、登录并开启 Local API。"

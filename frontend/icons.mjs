@@ -1,6 +1,7 @@
 // A small, local Lucide sprite; preserve existing IDs and the original brand mark.
 // Source: https://lucide.dev/guide/static (ISC, included in workbench-licenses.txt).
 import { readFile, writeFile } from "node:fs/promises";
+import { loadBrand, withFavicon } from "./brand.mjs";
 
 export const icons = {
   more: "ellipsis", refresh: "refresh-cw", sun: "sun", moon: "moon", monitor: "monitor",
@@ -26,11 +27,8 @@ export async function buildIcons() {
   const html = await readFile("app/web/index.html", "utf8");
   const sprite = html.match(/<!-- icon sprite -->[\s\S]*?<\/svg>/)?.[0];
   if (!sprite) throw new Error("Missing inline icon sprite");
-  // Brand geometry is canonical, not whatever a previous icon build left behind.
-  const brandSource = await readFile("frontend/brand.svg", "utf8");
-  const brandSvg = brandSource.match(/<svg\s([^>]+)>([\s\S]*?)<\/svg>/);
-  if (!brandSvg) throw new Error("Missing original CreatorHub brand mark");
-  const brand = `<symbol id="i-brand" ${brandSvg[1].replace(/\s*xmlns="[^"]+"/, "")}>${brandSvg[2].trim()}</symbol>`;
+  const { attributes, body, favicon } = await loadBrand();
+  const brand = `<symbol id="i-brand" ${attributes}>${body}</symbol>`;
   const symbols = await Promise.all(Object.entries(icons).map(async ([id, name]) => {
     const source = await readFile(`node_modules/lucide-static/icons/${name}.svg`, "utf8");
     const body = source.match(/<svg[\s\S]*?>([\s\S]*?)<\/svg>/)?.[1].trim().replace(/\s+/g, " ");
@@ -38,5 +36,5 @@ export async function buildIcons() {
     return `<symbol id="i-${id}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${body}</symbol>`;
   }));
   const output = `<!-- icon sprite -->\n<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false" data-icon-set="lucide">\n  ${[brand, ...symbols].join("\n  ")}\n</svg>`;
-  await writeFile("app/web/index.html", html.replace(sprite, output));
+  await writeFile("app/web/index.html", withFavicon(html.replace(sprite, output), favicon));
 }

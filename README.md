@@ -1,4 +1,4 @@
-<h1 align="center">CreatorHub</h1>
+<h1 align="center">创作者中心 · CreatorHub</h1>
 
 <p align="center">
   <strong>简体中文</strong> · <a href="README_EN.md">English</a>
@@ -89,6 +89,36 @@ git clone https://github.com/3441293738/creatorhub.git
 cd creatorhub
 ```
 
+使用项目虚拟环境中的 Python，可运行 `sh start-local.sh`。
+若需要指定解释器，可运行 `CREATORHUB_PYTHON=/绝对路径/python3 sh start-local.sh`。
+启动参数会传给 `creatorhub.py`。
+
+在「账号矩阵」选择视频号或小红书，点击登录，再在「配置扫码登录环境」底部点击「远程扫码登录」打开远程登录页。
+已有账号通过「重新扫码补登」生成邀请。异地使用时，在启动 CreatorHub 前设置
+`CREATORHUB_REMOTE_LOGIN_ORIGIN=https://login.example.com`，将该 HTTPS 域名的
+`/remote-login/` 路径转发到 CreatorHub 的本机端口，并允许
+`/remote-login/socket` 的 WebSocket 升级。保留原始 `Origin` 请求头，只转发
+`/remote-login/`、`/remote-login/screen.js`、`/remote-login/screen.css` 和
+`/remote-login/socket`。未设置该变量时，远程扫码链接使用当前工作台地址。
+
+扫码登录使用实例级排队。同一绑定账号只有一个等待或执行中的扫码任务，本机可见扫码最多一个。
+默认最多并行两个扫码任务、等待队列最多容纳二十个任务，可在 `config.yaml` 的 `engine` 下调整
+`interactive_login_concurrency` 和 `interactive_login_queue_size`。并发上限同时受 `max_live_contexts` 约束。
+任务最多排队十分钟，远程六分钟扫码时限从获得并发名额开始计算。扫码任务和浏览器会话在单进程内管理，
+部署时为每个数据目录使用一个服务进程。
+
+**通过 frp 访问工作台**
+
+TCP 穿透时，将 frpc 的目标指向 Mac mini 的 `127.0.0.1:8000`，启动时设置浏览器实际访问的外部地址：
+
+```bash
+CREATORHUB_WORKBENCH_ORIGIN=http://frp.example.com:18000 ./start-local.sh
+```
+
+设置值须匹配浏览器地址栏中的协议、主机和端口。HTTPS 反向代理需要保留外部 `Host`，
+并向本机 Uvicorn 转发实际协议 `X-Forwarded-Proto: https`。留空时只开放本机工作台。
+此配置直接开放整个工作台，能连接该 frp 入口的人都能操作其中的账号。
+
 Windows：
 
 ```powershell
@@ -102,7 +132,7 @@ chmod +x start.sh
 ./start.sh
 ```
 
-首次运行自动准备虚拟环境、Python 依赖、浏览器组件和 `config.yaml`，随后打开 `http://127.0.0.1:8000`。
+首次运行自动准备虚拟环境、Python 依赖、浏览器组件和 `config.yaml`，服务启动后可手动访问 `http://127.0.0.1:8000`。如需启动时自动打开浏览器，传入 `--open`。
 
 ## 使用文档
 

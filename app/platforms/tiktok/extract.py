@@ -93,7 +93,7 @@ def _item(raw: dict) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def extract_tiktok_work_stats(raw: dict) -> dict:
+def extract_tiktok_work_stats(raw: dict, *, missing_play: int | None = 0) -> dict:
     """Extract play/like/comment/collect/share counts from TikTok item stats/statsV2."""
     item = _item(raw)
     stats = _merged_stats(
@@ -103,8 +103,9 @@ def extract_tiktok_work_stats(raw: dict) -> dict:
         raw.get("statsV2") if isinstance(raw, dict) else None,
         raw.get("stats") if isinstance(raw, dict) else None,
     )
+    play = _first(stats, "playCount", "play_count", "viewCount", "view_count", "views", default=None)
     return {
-        "play_count": _int(_first(stats, "playCount", "play_count", "viewCount", "view_count", "views", default=0)),
+        "play_count": missing_play if play is None else _int(play),
         "like_count": _int(_first(stats, "diggCount", "digg_count", "likeCount", "like_count", default=0)),
         "comment_count": _int(_first(stats, "commentCount", "comment_count", default=0)),
         "collect_count": _int(_first(stats, "collectCount", "collect_count", "favoriteCount", "favorite_count", default=0)),

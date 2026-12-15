@@ -490,18 +490,21 @@ def _channels_login_ready(cookie_names, auth_verified: bool, on_platform: bool) 
 async def interactive_channels_login(mgr: BrowserManager, identity: Identity,
                                      timeout_seconds: int = 180,
                                      force_reauth: bool = False,
+                                     on_page_ready=None,
                                      ) -> Tuple[bool, str, str]:
     """视频号扫码登录。打开视频号助手登录页让用户用微信扫码,落地登录态。
     返回 (是否成功, storage_state_json, nickname)。
     视频号只有一套登录态(助手即创作平台),读取/发布共用,故无独立创作登录。
     昵称登录页不易读,返回空串,交由「资料刷新」用 fetch_channels_self_profile 补全。
     ⚠️ 登录判定 Cookie 名随视频号改版可能变化,集中在 _CHANNELS_LOGIN_COOKIES。"""
-    ctx = await mgr.open_headed(identity)
+    ctx = await (mgr.open_headed(identity, foreground=False) if on_page_ready else mgr.open_headed(identity))
     if force_reauth:
         await ctx.clear_cookies()
-    await _open_first_environment_check(mgr, identity, ctx)
+    if on_page_ready is None:
+        await _open_first_environment_check(mgr, identity, ctx)
     page = await ctx.new_page()
-    await _focus(page)
+    if on_page_ready is None:
+        await _focus(page)
     logged = False
     nickname = ""
     state_json = ""
@@ -519,12 +522,15 @@ async def interactive_channels_login(mgr: BrowserManager, identity: Identity,
 
     page.on("response", on_response)
     try:
+        if on_page_ready:
+            on_page_ready(page)
         nav_state = await _goto_login_page(
             page, "https://channels.weixin.qq.com/login.html", identity=identity
         )
         if nav_state == "closed":
             return False, "", ""
-        await _focus(page)
+        if on_page_ready is None:
+            await _focus(page)
         waited = 0
         stable_cookie_hits = 0
         while waited < timeout_seconds:

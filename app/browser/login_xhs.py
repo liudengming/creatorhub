@@ -175,6 +175,7 @@ async def interactive_xhs_login(mgr: BrowserManager, identity: Identity,
                                 timeout_seconds: int = 180,
                                 force_reauth: bool = False,
                                 status_callback=None,
+                                on_page_ready=None,
                                 ) -> Tuple[bool, str, str]:
     """小红书扫码登录。打开真实窗口让用户扫码,落地登录态。
     返回 (是否成功, storage_state_json, nickname)。
@@ -185,7 +186,8 @@ async def interactive_xhs_login(mgr: BrowserManager, identity: Identity,
     ctx = await mgr.context_for(identity)
     if force_reauth:
         await ctx.clear_cookies()
-    await _open_first_environment_check(mgr, identity, ctx)
+    if on_page_ready is None:
+        await _open_first_environment_check(mgr, identity, ctx)
     logged = False
     nickname = ""
     state_json = ""
@@ -251,8 +253,12 @@ async def interactive_xhs_login(mgr: BrowserManager, identity: Identity,
     last_rechecked_session = ""
     next_identity_recheck_at = 0.0
     next_page_identity_poll_at = 0.0
-    async with mgr.visible_page(identity) as page:
-        await _focus(page)
+    page_options = {"isolated_login": True, "keep_context": True} if on_page_ready else {}
+    async with mgr.visible_page(identity, **page_options) as page:
+        if on_page_ready:
+            on_page_ready(page)
+        if on_page_ready is None:
+            await _focus(page)
         observe(page)
         context_on = getattr(ctx, "on", None)
         if callable(context_on):
@@ -390,6 +396,7 @@ async def interactive_xhs_login(mgr: BrowserManager, identity: Identity,
 async def interactive_xhs_creator_login(mgr: BrowserManager, identity: Identity,
                                         timeout_seconds: int = 180,
                                         force_reauth: bool = False,
+                                        on_page_ready=None,
                                         ) -> Tuple[bool, str, str]:
     """小红书「创作服务平台」登录(发布/已发布列表用)。打开 creator.xiaohongshu.com/login
     扫码,落地含创作者会话的登录态。返回 (是否成功, storage_state_json, nickname)。
@@ -404,12 +411,17 @@ async def interactive_xhs_creator_login(mgr: BrowserManager, identity: Identity,
                 await ctx.clear_cookies(name=cookie_name)
         except TypeError:
             await ctx.clear_cookies()
-    await _open_first_environment_check(mgr, identity, ctx)
+    if on_page_ready is None:
+        await _open_first_environment_check(mgr, identity, ctx)
     logged = False
     nickname = ""
     state_json = ""
-    async with mgr.visible_page(identity) as page:
-        await _focus(page)
+    page_options = {"isolated_login": True, "keep_context": True} if on_page_ready else {}
+    async with mgr.visible_page(identity, **page_options) as page:
+        if on_page_ready:
+            on_page_ready(page)
+        if on_page_ready is None:
+            await _focus(page)
         # creator.xiaohongshu.com/login loads dozens of large script bundles
         # before DOMContentLoaded; return on commit so slow/proxied networks
         # render visibly instead of aborting the browser window at 30s.
@@ -421,7 +433,8 @@ async def interactive_xhs_creator_login(mgr: BrowserManager, identity: Identity,
         )
         if nav_state == "closed":
             return False, "", ""
-        await _focus(page)
+        if on_page_ready is None:
+            await _focus(page)
         init_ws = await _xhs_web_session(ctx)
         deadline = asyncio.get_running_loop().time() + max(0, timeout_seconds)
         while asyncio.get_running_loop().time() < deadline:

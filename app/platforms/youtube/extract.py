@@ -16,6 +16,7 @@ import json
 import re
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
+from app.work_snapshots import serialize_work_snapshot
 from .protocol import parse_duration_seconds, parse_youtube_count
 from .resolve import clean_youtube_handle, normalize_youtube_url, resolve_youtube_video_ref
 from .urls import YOUTUBE_BASE, channel_url, video_url
@@ -639,6 +640,7 @@ def extract_channel_videos(
     default_channel_id: str = "",
     default_handle: str = "",
     default_avatar: str = "",
+    include_raw: bool = False,
 ) -> Tuple[List[Dict[str, Any]], str]:
     """从频道 `/videos` 或 `/shorts` 页的 `ytInitialData` 或 `/youtubei/v1/browse` 续页响应提取视频列表与下一页 token。"""
     if not isinstance(payload, Mapping):
@@ -673,6 +675,8 @@ def extract_channel_videos(
                     default_avatar=avatar,
                 )
                 if row and row["video_id"] not in seen:
+                    if include_raw:
+                        row["raw_json"] = serialize_work_snapshot(sub)
                     seen.add(row["video_id"])
                     items.append(row)
 
@@ -1259,6 +1263,7 @@ def parse_youtube_creator_work(raw: Any) -> Optional[Dict[str, Any]]:
     node = raw if isinstance(raw, Mapping) else {}
     return {
         "item_id": aw.aweme_id,
+        "raw_json": node.get("raw_json", "") if "raw_json" in node else serialize_work_snapshot(node),
         "desc": aw.desc,
         "media_type": "video",
         "cover_url": aw.cover or "",

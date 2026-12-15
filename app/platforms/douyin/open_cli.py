@@ -31,6 +31,8 @@ import zipfile
 
 import httpx
 
+from app.work_snapshots import serialize_work_snapshot
+
 log = logging.getLogger("creatorhub.douyin.open_cli")
 
 OFFICIAL_RELEASE_BASE = "https://lf-aihub.douyinpic.com/obj/developer/douyin-open-cli"
@@ -555,6 +557,7 @@ def normalize_cli_own_work(raw: dict[str, Any]) -> dict[str, Any] | None:
     )
     return {
         "item_id": item_id,
+        "raw_json": serialize_work_snapshot(raw),
         "desc": desc,
         "media_type": "images" if is_images else "video",
         "cover_url": cover,

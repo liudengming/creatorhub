@@ -1192,6 +1192,7 @@
     flex:0 0 auto; margin-top:0; padding-top:14px;
     border-top:1px solid var(--line-soft); background:var(--surface);
   }
+  #uimodal #ui-actions:has(#ui-remote-scan) { justify-content:flex-end; }
   #uimodal .fp-edit-tabs {
     position:sticky; top:-2px; z-index:2; display:grid;
     grid-template-columns:1fr 1fr; gap:6px; margin:0 0 14px; padding:2px 0 8px;
@@ -1634,6 +1635,12 @@
   /* ── login ── */
   #qrbox { background:var(--surface-2); border:1px dashed var(--line); border-radius:var(--r); padding:16px; }
   #qrbox img { width:180px; height:180px; background:#fff; border-radius:8px; }
+  #pl-remote-link[hidden] { display:none; }
+  .remote-login-dialog { width:min(480px, calc(100% - 32px)); padding:22px; border:1px solid var(--line); border-radius:var(--r); color:inherit; background:var(--surface-2); }
+  .remote-login-dialog::backdrop { background:rgba(0,0,0,.55); }
+  .remote-login-dialog h3 { margin:0 0 10px; }
+  .remote-login-dialog input { width:100%; }
+  .remote-login-actions { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:8px; margin-top:18px; }
   #qrstatus { line-height:1.6; overflow-wrap:anywhere; word-break:break-word; max-height:220px; overflow-y:auto; }
   #qrstatus > svg { width:15px; height:15px; color:var(--info); vertical-align:-3px; }
   .mut { color:var(--mut); font-size:12px; }

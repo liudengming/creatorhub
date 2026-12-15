@@ -2,9 +2,7 @@
 from __future__ import annotations
 
 from typing import Any
-import asyncio
 import re
-import uuid
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -33,7 +31,7 @@ from app.platforms.youtube import (
 from app.profiles import assign_proxy_from_pool, ensure_identity, inspect_account_proxy_risk
 from app.services import account_profiles as account_profiles_service
 from app.services import login_flows as login_flows_service
-from app.services import login_sessions as login_sessions_service
+from app.services.login_tasks import TERMINAL, running, start_login
 
 router = APIRouter()
 
@@ -72,6 +70,7 @@ async def _start_platform_login(
     external_profile_id: str = "",
     external_profile_name: str = "",
     fingerprint: dict[str, Any] | None = None,
+
 ) -> dict:
     if app_runtime.browser is None:
         raise HTTPException(503, "浏览器未就绪")
@@ -83,24 +82,13 @@ async def _start_platform_login(
     )
     fingerprint_overrides = login_flows_service._validate_prelogin_fingerprint(
         fingerprint, browser_backend, browser_runtime_id)
-    reused = await login_sessions_service._reuse_or_reject_interactive_login(platform, creator)
-    if reused is not None:
-        return reused
-    task_id = uuid.uuid4().hex
-    app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
-        status="opening", platform=platform, creator=creator, account_id=None)
-    asyncio.create_task(login_flows_service._run_login(
-        task_id,
-        creator=creator,
-        platform=platform,
-        proxy_choice=proxy,
-        browser_backend=browser_backend,
-        browser_runtime_id=browser_runtime_id,
-        fingerprint_overrides=fingerprint_overrides,
-        external_profile_id=external_profile_id,
+    result, _ = await start_login(
+        platform=platform, creator=creator, hint=hint, proxy_choice=proxy,
+        browser_backend=browser_backend, browser_runtime_id=browser_runtime_id,
+        fingerprint_overrides=fingerprint_overrides, external_profile_id=external_profile_id,
         external_profile_name=external_profile_name,
-    ))
-    return {"task_id": task_id, "status": "opening", "hint": hint}
+    )
+    return result
 
 
 @router.post("/api/login/browser/start")
@@ -377,7 +365,7 @@ async def login_browser_poll(task_id: str):
     info = app_runtime.login_tasks.get(task_id)
     if not info:
         raise HTTPException(404, "task 不存在")
-    if info.get("status") in ("confirmed", "error", "expired"):
+    if info.get("status") in TERMINAL and task_id not in running:
         # 终态:取走后清理
         app_runtime.login_tasks.pop(task_id, None)
     return info

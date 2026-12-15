@@ -69,7 +69,7 @@ function AccountPrimaryAction({ acc, actions }) {
   const issue = loginIssue(acc);
   return issue
     ? <button type="button" className="sm warning-action" title={issue.label}
-        onClick={() => actions?.relogin?.(acc.id, issue.scope)}>{issue.action}</button>
+        onClick={() => actions?.chooseRelogin?.(acc.id, acc.platform, acc.display_name, issue.scope)}>{issue.action}</button>
     : <button type="button" className="ghost sm" onClick={() => actions?.openBrowser?.(acc.id)}>开浏览器</button>;
 }
 
@@ -764,7 +764,7 @@ export function AccountMatrixCenter({ ctx }) {
     const items = [];
     const issue = loginIssue(acc);
     if (issue) {
-      items.push({ key: "relogin", icon: "qr", label: issue.action, onSelect: () => actions?.relogin?.(acc.id, issue.scope) });
+      items.push({ key: "relogin", icon: "qr", label: issue.action, onSelect: () => actions?.chooseRelogin?.(acc.id, acc.platform, acc.display_name, issue.scope) });
     }
     if (acc.health_state !== "invalid") {
       items.push({
@@ -780,7 +780,7 @@ export function AccountMatrixCenter({ ctx }) {
     items.push({ key: "hub", icon: "library", label: "查看数据 / 私信", onSelect: () => bridge?.openAccount?.(acc.id) });
     items.push({ key: "refresh", icon: "refresh", label: "刷新资料与登录态", onSelect: () => actions?.refreshProfile?.(acc.id) });
     if (!issue) {
-      items.push({ key: "relogin-alt", icon: "qr", label: "重新扫码登录", onSelect: () => actions?.relogin?.(acc.id) });
+      items.push({ key: "relogin-alt", icon: "qr", label: "重新扫码登录", onSelect: () => actions?.chooseRelogin?.(acc.id, acc.platform, acc.display_name) });
     }
     if (acc.platform === "douyin") {
       items.push({

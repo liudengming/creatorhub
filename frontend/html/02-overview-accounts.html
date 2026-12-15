@@ -76,8 +76,8 @@
         <button class="dy-only" onclick="startLogin()"><svg><use href="#i-qr"/></svg>扫码登录</button>
         <button class="ghost dy-only" onclick="startCreatorLogin()"><svg><use href="#i-login"/></svg>创作者登录</button>
         <button class="ghost dy-only" onclick="toggleCookie()">Cookie 粘贴</button>
-        <button class="xhs-only" onclick="startXhsLogin()"><svg><use href="#i-qr"/></svg>小红书扫码登录</button>
-        <button class="ghost xhs-only" onclick="startXhsCreatorLogin()"><svg><use href="#i-send"/></svg>小红书创作者登录</button>
+        <button class="xhs-only" onclick="launchPlatformLogin('xhs')"><svg><use href="#i-qr"/></svg>小红书扫码登录</button>
+        <button class="ghost xhs-only" onclick="launchPlatformLogin('xhs','creator')"><svg><use href="#i-send"/></svg>小红书创作者登录</button>
         <button class="ghost xhs-only" onclick="toggleCookie()">Cookie 粘贴</button>
         <button class="rn-only" onclick="startRednoteLogin()"><svg><use href="#i-qr"/></svg>海外小红书扫码登录</button>
         <button class="ghost rn-only" onclick="startRednoteCreatorLogin()"><svg><use href="#i-send"/></svg>海外小红书创作者登录</button>
@@ -85,7 +85,7 @@
         <button class="ks-only" onclick="startKsLogin()"><svg><use href="#i-qr"/></svg>快手扫码登录</button>
         <button class="ghost ks-only" onclick="startKsCreatorLogin()" title="普通快手扫码登录已可用于发布；仅在创作平台仍提示登录时使用"><svg><use href="#i-send"/></svg>创作平台登录（备用）</button>
         <button class="ghost ks-only" onclick="toggleCookie()">Cookie 粘贴</button>
-        <button class="sh-only" onclick="startChannelsLogin()"><svg><use href="#i-login"/></svg>视频号登录</button>
+        <button class="sh-only" onclick="launchPlatformLogin('shipinhao')"><svg><use href="#i-login"/></svg>视频号登录</button>
         <button class="tk-only" onclick="startTikTokLogin()"><svg><use href="#i-login"/></svg>TikTok 登录</button>
         <button class="bili-only" onclick="startBilibiliLogin()"><svg><use href="#i-qr"/></svg>哔哩哔哩扫码登录</button>
         <button class="ghost bili-only" onclick="toggleCookie()">Cookie 粘贴</button>
@@ -101,6 +101,22 @@
       <div id="qrbox" style="display:none;margin-bottom:14px">
         <div class="mut" id="qrstatus">准备中…</div>
       </div>
+      <dialog id="remote-login-dialog" class="remote-login-dialog" aria-labelledby="remote-login-title">
+        <h3 id="remote-login-title">远程登录</h3>
+        <p id="remote-login-status" class="mut" role="status"></p>
+        <div id="remote-login-link" hidden>
+          <p id="remote-login-access" class="mut"></p>
+          <label class="field" for="remote-login-url">邀请链接</label>
+          <input id="remote-login-url" type="text" readonly onclick="this.select()">
+          <a id="remote-login-open" target="_blank" rel="noopener">打开远程登录页</a>
+        </div>
+        <div class="remote-login-actions">
+          <button class="ghost" type="button" onclick="this.closest('dialog').close()">关闭</button>
+          <button id="remote-login-local" type="button" onclick="startSelectedLocalLogin()">本机扫码登录</button>
+          <button id="remote-login-generate" class="ghost" type="button" onclick="startSelectedRemoteLogin()">远程扫码登录</button>
+          <button id="remote-login-copy" type="button" onclick="copyRemoteCreatorLogin()" hidden>复制链接</button>
+        </div>
+      </dialog>
       <div id="cookiebox" style="display:none" class="stack">
         <div>
           <label class="field" for="ck-nick">账号备注(可选)</label>

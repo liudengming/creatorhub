@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>创作者中心 · 远程登录</title>
+  <link rel="stylesheet" href="screen.css">
+  <script src="screen.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="brand"><strong>创作者中心</strong><span>远程登录</span></div>
+    <span id="status" role="status">正在连接登录窗口…</span>
+    <button id="reconnect" type="button" hidden>重新连接</button>
+  </header>
+  <main>
+    <div id="viewport">
+      <div id="screen" hidden>
+        <img id="frame" alt="平台登录页面" draggable="false">
+        <textarea id="keyboard" aria-label="平台登录页面键盘输入" rows="1"
+          autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+      </div>
+      <p id="instructions" class="instructions">登录页打开后，请按平台提示扫码，并在需要时完成验证。</p>
+    </div>
+  </main>
+</body>
+</html>

@@ -226,7 +226,7 @@ def start(
     *,
     host: str | None,
     port: int | None,
-    no_open: bool,
+    no_open: bool = True,
     reload: bool,
     skip_install: bool,
     skip_browser: bool,
@@ -261,6 +261,8 @@ def start(
         selected_host,
         "--port",
         str(selected_port),
+        "--workers",
+        "1",
         "--no-access-log",
     ]
     if reload:
@@ -284,7 +286,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--host", help="监听地址（默认读取 config.yaml）")
     parser.add_argument("--port", type=int, help="监听端口（默认读取 config.yaml）")
-    parser.add_argument("--no-open", action="store_true", help="启动后不自动打开浏览器")
+    browser = parser.add_mutually_exclusive_group()
+    browser.add_argument("--open", dest="no_open", action="store_false", help="启动后自动打开浏览器")
+    browser.add_argument("--no-open", dest="no_open", action="store_true", help="启动后不自动打开浏览器")
+    parser.set_defaults(no_open=True)
     parser.add_argument("--reload", action="store_true", help="开发模式：代码变化时自动重载")
     parser.add_argument(
         "--skip-install",

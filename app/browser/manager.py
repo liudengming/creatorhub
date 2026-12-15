@@ -17,7 +17,7 @@ import re
 import shutil
 import time
 import uuid
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -518,6 +518,7 @@ class BrowserManager:
         self._headless_by_key: Dict[Any, bool] = {}
         self._background_headed_keys: set[Any] = set()
         self._recent_storage_states: Dict[Any, tuple[float, dict]] = {}
+        self._pending_login_cookies: Dict[Any, tuple[tuple, list[dict]]] = {}
         self._runtime_by_key: Dict[Any, str] = {}
         self._fallback_reason_by_key: Dict[Any, str] = {}
         self._proxy_signature_by_key: Dict[Any, str] = {}
@@ -528,6 +529,7 @@ class BrowserManager:
         self._adspower_backend: AdsPowerCdpBackend | None = None
         self.xhs_interaction = XhsInteractionPolicy()
         self._xhs_visible_gate = XhsVisibleActionGate()
+        self._login_context_pins: set[Any] = set()
         self._xhs_page_locks: Dict[Any, asyncio.Lock] = {}
         self._task_pages: Dict[Any, Any] = {}
         self._last_used: Dict[Any, float] = {}
@@ -952,6 +954,7 @@ class BrowserManager:
                 await self._close_key_unlocked(key)
             self._background_headed_keys.clear()
             self._recent_storage_states.clear()
+            self._pending_login_cookies.clear()
         if self._pw:
             await self._pw.stop()
         self._pw = None
@@ -1796,7 +1799,30 @@ class BrowserManager:
             victim = min(cands, key=lambda k: self._last_used.get(k, 0))
             await self._close_key_unlocked(victim)
 
+    async def focus_login_context(self, key):
+        context = self._contexts.get(key)
+        if context is not None:
+            with suppress(Exception):
+                for page in reversed(context.pages):
+                    if not page.is_closed():
+                        await page.bring_to_front()
+                        return
+
+    @contextmanager
+    def pin_login_context(self, key):
+        self._login_context_pins.add(key)
+        try:
+            yield
+        finally:
+            self._login_context_pins.discard(key)
+            if isinstance(key, str) and key.startswith("_anon:"):
+                page_lock = self._xhs_page_locks.get(key)
+                if page_lock is not None and not page_lock.locked():
+                    self._xhs_page_locks.pop(key, None)
+
     def _key_locked(self, key: Any) -> bool:
+        if key in self._login_context_pins:
+            return True
         candidates = (key, f"acc:{key}") if isinstance(key, int) else (key,)
         if any(
             candidate in self._locks and self._locks[candidate].locked()
@@ -2029,6 +2055,21 @@ class BrowserManager:
                 self._recent_storage_states[new_key] = self._recent_storage_states.pop(old_key)
             return True
 
+    async def _apply_pending_login_cookies(self, identity: Identity, context: BrowserContext):
+        pending = self._pending_login_cookies.get(identity.key)
+        if pending and pending[0] == identity.bridge_states:
+            await context.add_cookies(pending[1])
+            self._pending_login_cookies.pop(identity.key, None)
+            self._recent_storage_states.pop(identity.key, None)
+
+    async def apply_committed_login_cookies(self, identity: Identity, cookies: list[dict]):
+        """Refresh an open account context or defer until it is next needed."""
+        async with self._cv_lock:
+            self._pending_login_cookies[identity.key] = (identity.bridge_states, cookies)
+            context = self._contexts.get(identity.key)
+            if context is not None:
+                await self._apply_pending_login_cookies(identity, context)
+
     async def context_for(self, identity: Identity) -> BrowserContext:
         """取(或惰性创建)账号专属常驻 context。"""
         key = identity.key
@@ -2155,6 +2196,7 @@ class BrowserManager:
                     runtime_version=self._runtime_version_for(
                         effective_backend, runtime_id),
                 )
+            await self._apply_pending_login_cookies(identity, ctx)
             self._last_used[key] = time.time()
             if key in self._cdp_sessions:
                 self._cdp_sessions[key].last_used = self._last_used[key]
@@ -2633,7 +2675,8 @@ class BrowserManager:
     @asynccontextmanager
     async def visible_page(
             self, identity: Identity, *, url: str = "",
-            keep_context: bool | None = None, foreground: bool = True):
+            keep_context: bool | None = None, foreground: bool = True,
+            isolated_login: bool = False):
         """Lease the account-owned task page.
 
         ``foreground=False`` is for routine background reads/writes. It keeps
@@ -2645,8 +2688,14 @@ class BrowserManager:
             self.resident_sessions and identity.platform in {"xhs", "rednote"}
             if keep_context is None else bool(keep_context)
         )
-        async with self.visible_action(
-                identity, keep_context=retain):
+        if isolated_login and (identity.account_id is not None or identity.key not in self._login_context_pins):
+            raise ValueError("独立扫码必须使用已保留的临时 Profile")
+        if isolated_login:
+            foreground = False
+            guard = self._xhs_page_locks.setdefault(identity.key, asyncio.Lock())
+        else:
+            guard = self.visible_action(identity, keep_context=retain)
+        async with guard:
             snapshot = (capture_window_snapshot(CHROMIUM_WINDOW_CLASSES)
                         if foreground else None)
             page = None
@@ -2656,12 +2705,12 @@ class BrowserManager:
             context_page_listeners: tuple[Any, ...] = ()
             try:
                 previous_page = self._task_pages.get(identity.key)
-                if not foreground and snapshot is None:
+                if not foreground and not isolated_login and snapshot is None:
                     snapshot = capture_window_snapshot(CHROMIUM_WINDOW_CLASSES)
                 page = await self._visible_task_page(identity)
                 context = self._contexts.get(identity.key)
                 is_adspower = self._backend_by_key.get(identity.key) == ADSPOWER_BACKEND
-                if not foreground and not is_adspower:
+                if not foreground and not isolated_login and not is_adspower:
                     # Keep newly opened background browsers in normal (non-minimized)
                     # state tucked behind active windows so document.visibilityState
                     # stays visible and viewport bounds remain authentic, without

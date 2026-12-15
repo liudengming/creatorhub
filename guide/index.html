@@ -4,13 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="CreatorHub 使用指南与功能手册：覆盖抖音、小红书、海外小红书、快手、视频号、TikTok、哔哩哔哩、Instagram、X (Twitter)、Facebook、YouTube 十一大平台的账号矩阵与 AdsPower 托管、关键词与推荐流采集、作品增长监控预警、文案提取与 AI 拆解、AI 视频二创无限画布、矩阵群发、飞书/Webhook 通知及 MCP。">
-  <title>使用指南 · CreatorHub — 本地优先 11 平台 AI 创作与矩阵运营工作台</title>
+  <title>使用指南 · 创作者中心 — 本地优先 11 平台 AI 创作与矩阵运营工作台</title>
   <link rel="stylesheet" href="guide.css">
 </head>
 <body>
 <a class="skip" href="#main">跳到正文</a>
 <header class="topbar">
-  <a class="brand" href="#welcome">CreatorHub <span>使用指南</span></a>
+  <a class="brand" href="#welcome">创作者中心 <span>使用指南</span></a>
   <nav aria-label="站点导航"><a href="../">在线体验</a><a href="https://creatorhub-help.chatgpt666.com/" target="_blank" rel="noopener noreferrer">AI 故障诊断</a><a href="https://github.com/3441293738/creatorhub">GitHub 项目</a></nav>
 </header>
 <div class="layout">
@@ -18,7 +18,7 @@
     <nav class="toc" aria-label="文档目录">
       <p>从这里开始</p>
       <a href="#platforms">选择你的平台</a>
-      <a href="#welcome">认识 CreatorHub</a>
+      <a href="#welcome">认识创作者中心</a>
       <a href="#install">01 · 安装与启动</a>
       <a href="#accounts">02 · 登录第一个账号</a>
       <a href="#first-task">03 · 完成第一个任务</a>
@@ -110,8 +110,8 @@ cd creatorhub</code></pre><p>克隆方式便于以后更新；ZIP 方式不要�
       <p>下次仍在同一文件夹运行启动脚本。服务运行期间保持终端开启；停止时回到终端按 <kbd>Ctrl</kbd> + <kbd>C</kbd>。仅关闭网页并不会停止后台服务。</p>
       <details><summary>常用启动与开发命令</summary><pre><code>.\start.cmd install
 .\start.cmd --port 8080
-.\start.cmd --no-open
-.\start.cmd --reload</code></pre><p>依次对应安装或更新依赖、换端口、不自动打开网页、开发热重载。换端口后访问 <code>http://127.0.0.1:8080</code>。macOS / Linux 把 <code>.\start.cmd</code> 换成 <code>./start.sh</code>。</p></details>
+.\start.cmd --open
+.\start.cmd --reload</code></pre><p>依次对应安装或更新依赖、换端口、启动时自动打开网页、开发热重载。换端口后访问 <code>http://127.0.0.1:8080</code>。macOS / Linux 把 <code>.\start.cmd</code> 换成 <code>./start.sh</code>。</p></details>
       <details><summary>手动安装（不使用启动脚本）</summary><pre><code>python -m venv .venv
 
 # Windows 激活虚拟环境

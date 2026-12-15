@@ -34,6 +34,14 @@ button.ghost { box-shadow:none; }
 .pswitch-host {
   flex:1 1 auto; min-width:0; display:flex; align-items:center; justify-content:flex-start; overflow:hidden;
 }
+@media (min-width:861px) {
+  body > header { padding-inline:0; }
+  .header-inner > .brand {
+    flex:0 0 calc(var(--sidebar-w) - 14px) !important;
+    padding-inline-start:20px;
+  }
+  .header-inner > .header-actions { margin-inline-end:20px; }
+}
 .pswitch {
   flex:0 1 auto !important; width:auto !important; max-width:100%; min-width:0;
   display:inline-flex; align-items:center; flex-wrap:nowrap !important; justify-content:flex-start !important;
@@ -1267,6 +1275,7 @@ button, input, textarea, select, .cs-trg, .dt-trg { border-radius:10px; }
 #uimodal #ui-actions { display:flex; align-items:center; justify-content:flex-end; flex:1 0 auto; flex-wrap:wrap; gap:10px; margin:0; padding:0; border:0; background:transparent; }
 #uimodal .ui-feedback:not([hidden]) + #ui-actions { flex:0 0 auto; }
 #uimodal #ui-actions > button { min-width:84px; min-height:44px; flex:0 0 auto; white-space:nowrap; }
+#uimodal #ui-actions:has(#ui-remote-scan) { justify-content:flex-end; }
 #uimodal #ui-extra-action { margin-right:auto; }
 #uimodal .ui-modal-footer:has(#ui-extra-action) { flex-wrap:wrap; }
 #uimodal .ui-modal-footer:has(#ui-extra-action) .ui-feedback { flex-basis:100%; }
@@ -1324,6 +1333,8 @@ button, input, textarea, select, .cs-trg, .dt-trg { border-radius:10px; }
   #uimodal #ui-actions, #uimodal .ui-modal-footer:has(#ui-extra-action) #ui-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; flex:none; }
   #uimodal #ui-actions > button { min-width:0; min-height:44px; padding-inline:10px; }
   #uimodal #ui-extra-action { grid-column:1/-1; margin:0; }
+  #uimodal #ui-actions:has(#ui-remote-scan) { display:flex; }
+  #uimodal #ui-actions:has(#ui-remote-scan) > button { flex:0 0 auto!important; }
   #uimodal .fp-edit-tabs { top:-20px; }
   #uimodal .fp-segment button { min-height:44px; }
   #repost { padding:12px; align-items:flex-end; }

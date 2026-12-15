@@ -11,6 +11,7 @@ from typing import Any, Optional
 from sqlalchemy import func
 from sqlmodel import select
 
+from app.services.account_works import AccountWorkWriter
 from app.db import get_session
 from app.models import (
     AccountStatSnapshot,
@@ -429,6 +430,7 @@ class GrowthSample:
     detail_enriched: bool = False
     approx_metrics: dict[str, bool] = field(default_factory=dict)
     source: str = ""
+    raw_json: str = ""
 
 
 def parse_optional_metric(raw: Any) -> tuple[Optional[int], bool]:
@@ -1092,50 +1094,24 @@ def evaluate_and_persist_samples(
         # 二期联动：本账号增长采集顺带刷新 AccountWork 与当日 AccountStatSnapshot，避免与作品健康重复抓取
         if own_work_sync_rows and watch.account_id:
             acc_id = int(watch.account_id)
-            existing_aw = {
-                row.item_id: row
-                for row in s.exec(
-                    select(AccountWork).where(AccountWork.account_id == acc_id)
-                ).all()
-            }
+            writer = AccountWorkWriter(s, acc_id, watch.platform, now)
             for tracked, sample in own_work_sync_rows:
-                aw_row = existing_aw.get(tracked.item_id)
-                if aw_row is None:
-                    aw_row = AccountWork(
-                        platform=watch.platform,
-                        account_id=acc_id,
-                        item_id=tracked.item_id,
-                        desc=tracked.title[:500],
-                        media_type=tracked.media_type or "video",
-                        cover_url=tracked.cover_url or "",
-                        create_time=int(tracked.publish_time or 0),
-                    )
-                    existing_aw[tracked.item_id] = aw_row
-                else:
-                    if tracked.title:
-                        aw_row.desc = tracked.title[:500]
-                    if tracked.cover_url:
-                        aw_row.cover_url = tracked.cover_url
-                    if tracked.publish_time:
-                        aw_row.create_time = int(tracked.publish_time)
-                if tracked.play_count is not None:
-                    aw_row.play_count = int(tracked.play_count)
-                if tracked.like_count is not None:
-                    aw_row.like_count = int(tracked.like_count)
-                if tracked.comment_count is not None:
-                    aw_row.comment_count = int(tracked.comment_count)
-                if tracked.collect_count is not None:
-                    aw_row.collect_count = int(tracked.collect_count)
-                if tracked.share_count is not None:
-                    aw_row.share_count = int(tracked.share_count)
-                if tracked.work_status:
-                    aw_row.status = tracked.work_status
-                if tracked.zero_play_alerted:
-                    aw_row.zero_play_alerted = True
-                if tracked.status_alerted:
-                    aw_row.status_alerted = tracked.status_alerted
-                aw_row.fetched_at = now
-                s.add(aw_row)
+                item = {
+                    "item_id": tracked.item_id,
+                    "desc": tracked.title[:500] or None,
+                    "cover_url": tracked.cover_url or None,
+                    "create_time": int(tracked.publish_time or 0) or None,
+                    "play_count": tracked.play_count,
+                    "like_count": tracked.like_count,
+                    "comment_count": tracked.comment_count,
+                    "collect_count": tracked.collect_count,
+                    "share_count": tracked.share_count,
+                    "status": tracked.work_status or None,
+                    "zero_play_alerted": True if tracked.zero_play_alerted else None,
+                    "status_alerted": tracked.status_alerted or None,
+                    "raw_json": sample.raw_json,
+                }
+                writer.upsert(item, media_type_on_insert=tracked.media_type or "video")
 
             # 更新当日账号快照汇总
             day_str = (now + timedelta(hours=8)).strftime("%Y-%m-%d")

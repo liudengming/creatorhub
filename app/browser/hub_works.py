@@ -6,6 +6,7 @@ from typing import List, Optional, Set, Tuple
 
 _log = logging.getLogger("creatorhub.browser.hub")
 
+from app.work_snapshots import serialize_work_snapshot
 from app.browser.channels_fetcher import fetch_channels_works
 from app.browser.fetcher import fetch_videos
 from app.browser.hub_common import _bili_cookie_str, _facebook_cookie_str, _first, _ig_cookie_str, _num, _rednote_cookie_str, _self_profile_link, _twitter_cookie_str, _youtube_cookie_str
@@ -17,6 +18,10 @@ from app.platforms.kuaishou import parse_self_user as parse_ks_self_user
 
 
 # ─────────── 原始作品项 → AccountWork 扁平 dict ───────────
+def _optional_play_count(value):
+    return None if value is None else _num(value)
+
+
 def _norm_douyin_work(it: dict) -> Optional[dict]:
     aid = str(it.get("aweme_id") or "")
     if not aid:
@@ -26,6 +31,7 @@ def _norm_douyin_work(it: dict) -> Optional[dict]:
     cover_u = pick_douyin_cover(it.get("video")) or ""
     return {
         "item_id": aid,
+        "raw_json": serialize_work_snapshot(it),
         "desc": (it.get("desc") or "").strip(),
         "media_type": "images" if it.get("images") else "video",
         "cover_url": cover_u,
@@ -34,7 +40,8 @@ def _norm_douyin_work(it: dict) -> Optional[dict]:
         "comment_count": _num(stats.get("comment_count")),
         "collect_count": _num(stats.get("collect_count")),
         "share_count": _num(stats.get("share_count")),
-        "play_count": _num(stats.get("play_count")),
+        # 公开 Web 接口可能用 0 占位。
+        "play_count": _num(stats.get("play_count")) or None,
         "status": "",
     }
 
@@ -52,6 +59,7 @@ def _norm_xhs_work(it: dict) -> Optional[dict]:
     inter = card.get("interact_info") or {}
     return {
         "item_id": nid,
+        "raw_json": serialize_work_snapshot(it),
         "desc": _first(card, "display_title", "title", "desc", default=""),
         "media_type": "video" if card.get("type") == "video" else "images",
         "cover_url": cov,
@@ -61,7 +69,7 @@ def _norm_xhs_work(it: dict) -> Optional[dict]:
         "comment_count": _num(inter.get("comment_count")),
         "collect_count": _num(inter.get("collected_count")),
         "share_count": _num(inter.get("share_count")),
-        "play_count": 0,
+        "play_count": None,
         "status": "",
         # 抓评论/打开笔记要用;SSR 项在 item 顶层,拦截项也可能带
         "xsec_token": str(_first(it, "xsec_token", "xsecToken", default="")
@@ -77,6 +85,7 @@ def _norm_ks_work(feed: dict) -> Optional[dict]:
     ts = _num(photo.get("timestamp"))
     return {
         "item_id": pid,
+        "raw_json": serialize_work_snapshot(feed),
         "desc": (_first(photo, "caption", "name", default="") or "").strip(),
         "media_type": "images" if photo.get("atlas") or photo.get("imgUrls") else "video",
         "cover_url": _first(photo, "coverUrl", "cover_url", "webpCoverUrl", default=""),
@@ -85,7 +94,7 @@ def _norm_ks_work(feed: dict) -> Optional[dict]:
         "comment_count": _num(photo.get("commentCount")),
         "collect_count": 0,
         "share_count": _num(photo.get("shareCount")),
-        "play_count": _num(_first(photo, "viewCount", "playCount", default=0)),
+        "play_count": _optional_play_count(_first(photo, "viewCount", "playCount", default=None)),
         "status": "",
     }
 
@@ -118,6 +127,7 @@ def _norm_channels_work(it: dict) -> Optional[dict]:
         description = str(description)
     return {
         "item_id": oid,
+        "raw_json": serialize_work_snapshot(it),
         "desc": description.strip(),
         "media_type": ("images"
                        if media_type_code == 2 or fmt == "2"
@@ -130,7 +140,7 @@ def _norm_channels_work(it: dict) -> Optional[dict]:
         "comment_count": _num(_first(it, "commentCount", "comment_count", default=0)),
         "collect_count": _num(_first(it, "favCount", "collectCount", default=0)),
         "share_count": _num(_first(it, "forwardCount", "shareCount", default=0)),
-        "play_count": _num(_first(it, "readCount", "playCount", "viewCount", default=0)),
+        "play_count": _optional_play_count(_first(it, "readCount", "playCount", "viewCount", default=None)),
         "status": str(_first(it, "statusText", "auditStatus", default="") or ""),
     }
 
@@ -140,9 +150,10 @@ def _norm_tiktok_work(it: dict) -> Optional[dict]:
     aweme = parse_tiktok_aweme(it)
     if aweme is None:
         return None
-    wstats = extract_tiktok_work_stats(it)
+    wstats = extract_tiktok_work_stats(it, missing_play=None)
     return {
         "item_id": aweme.aweme_id,
+        "raw_json": serialize_work_snapshot(it),
         "desc": aweme.desc,
         "media_type": aweme.media_type,
         "cover_url": aweme.cover,
@@ -166,6 +177,7 @@ def _norm_bili_work(it: dict) -> Optional[dict]:
     stat = it.get("stat") if isinstance(it.get("stat"), dict) else {}
     return {
         "item_id": aweme.aweme_id,
+        "raw_json": serialize_work_snapshot(it),
         "desc": aweme.desc.splitlines()[0] if aweme.desc else "",
         "media_type": aweme.media_type,
         "cover_url": aweme.cover or "",
@@ -174,7 +186,7 @@ def _norm_bili_work(it: dict) -> Optional[dict]:
         "comment_count": aweme.comment_count,
         "collect_count": _num(_first(stat, "favorite", "fav", default=0) or _first(it, "favorites", default=0)),
         "share_count": _num(_first(stat, "share", default=0)),
-        "play_count": _num(_first(stat, "view", default=0) or _first(it, "play", default=0)),
+        "play_count": _optional_play_count(_first(stat, "view", default=_first(it, "play", default=None))),
         "status": "",
     }
 
@@ -198,9 +210,8 @@ def _norm_rednote_work(it: dict) -> Optional[dict]:
     base["share_count"] = base["share_count"] or _num(
         _first(card, "shared_count", "share_count", default=0)
     )
-    base["play_count"] = _num(
-        _first(card, "view_count", "play_count", default=0)
-        or _first(inter, "view_count", default=0)
+    base["play_count"] = _optional_play_count(
+        _first(card, "view_count", "play_count", default=_first(inter, "view_count", default=None))
     )
     perm_msg = str(_first(card, "permission_msg", "status_desc", default="") or "").strip()
     perm_code = card.get("permission_code")
@@ -486,6 +497,7 @@ async def fetch_account_works(mgr: BrowserManager, identity, platform: str, uid:
                             max_items=max(60, max_scrolls * 20),
                             max_pages=max(1, min(30, max_scrolls)),
                             include_shorts=True,
+                            include_raw=True,
                         )
                         if raw_vids:
                             works = [w for w in (parse_youtube_creator_work(x) for x in raw_vids) if w]
@@ -503,7 +515,8 @@ async def fetch_account_works(mgr: BrowserManager, identity, platform: str, uid:
             if not target_ref:
                 return [], "empty_confirmed"
             items, _author, err = await fetch_youtube_channel_videos(
-                mgr, identity, target_ref, max_scrolls=max_scrolls, limit=max(30, max_scrolls * 10), include_shorts=True
+                mgr, identity, target_ref, max_scrolls=max_scrolls,
+                limit=max(30, max_scrolls * 10), include_shorts=True, include_raw=True,
             )
             if not items and (not err or err == "empty"):
                 return [], "empty_confirmed"

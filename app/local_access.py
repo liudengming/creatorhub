@@ -1,7 +1,8 @@
-"""Lightweight boundaries for a single-user, local-only workbench. No login."""
+"""Allow local workbench access and an explicit external origin for frp."""
 from __future__ import annotations
 
 from ipaddress import ip_address
+import os
 from urllib.parse import urlsplit
 
 from fastapi import Request
@@ -27,24 +28,33 @@ def local_request(request: Request) -> bool:
                 and loopback(request.url.hostname or ""))
 
 
+def _origin_identity(value: str):
+    parsed = urlsplit(value)
+    if (parsed.scheme not in {"http", "https"} or not parsed.hostname
+            or parsed.username is not None or parsed.password is not None
+            or parsed.path not in {"", "/"} or parsed.query or parsed.fragment):
+        return None
+    default_port = 443 if parsed.scheme == "https" else 80
+    return parsed.scheme, parsed.hostname.lower(), parsed.port or default_port
+
+
 def _same_origin(request: Request, value: str) -> bool:
     try:
-        origin, target = urlsplit(value), urlsplit(str(request.url))
-        def identity(url):
-            return (url.scheme, (url.hostname or "").lower(),
-                    url.port or (443 if url.scheme == "https" else 80))
-        return (not origin.username and not origin.password
-                and origin.scheme in {"http", "https"}
-                and origin.path in {"", "/"} and not origin.query and not origin.fragment
-                and identity(origin) == identity(target))
+        origin = _origin_identity(value)
+        return origin is not None and origin == _origin_identity(str(request.base_url))
     except ValueError:
         return False
 
 
 class LocalAccessMiddleware:
-    """Protect local data/actions, without users, passwords, sessions or roles."""
+    """Limit workbench requests to loopback and the configured external origin."""
+
     def __init__(self, app):
         self.app = app
+        public_origin = os.getenv("CREATORHUB_WORKBENCH_ORIGIN", "").strip()
+        self.public_origin = _origin_identity(public_origin) if public_origin else None
+        if public_origin and not self.public_origin:
+            raise ValueError("CREATORHUB_WORKBENCH_ORIGIN 必须是完整的 HTTP 或 HTTPS 源")
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -52,17 +62,31 @@ class LocalAccessMiddleware:
             return
         request = Request(scope, receive=receive)
         path = scope.get("path", "")
+        if request.method in {"GET", "HEAD"} and path in {
+            "/remote-login/", "/remote-login/screen.js", "/remote-login/screen.css",
+        }:
+            await self.app(scope, receive, send)
+            return
         api = path == "/api" or path.startswith("/api/")
         error = None
+        valid_local = valid_remote = False
         try:
-            valid_local = local_request(request) and len(request.headers.getlist("host")) == 1
-            request.url.port
+            if len(request.headers.getlist("host")) == 1:
+                request_origin = _origin_identity(str(request.base_url))
+                if request_origin is not None:
+                    valid_local = local_request(request)
+                    valid_remote = request_origin == self.public_origin
         except ValueError:
-            valid_local = False
-        if not valid_local:
+            pass
+        same_origin_required = api or (valid_remote and request.method not in {"GET", "HEAD", "OPTIONS"})
+        if not (valid_local or valid_remote):
             error = "当前工作台仅供本机使用，请通过 127.0.0.1 或 localhost 访问"
-        elif api and (request.headers.get("sec-fetch-site", "") in {"cross-site", "same-site"}
-                      or ("origin" in request.headers and not _same_origin(request, request.headers["origin"]))):
+            if self.public_origin:
+                error = "请使用本机地址或已配置的 frp 工作台地址访问"
+        elif same_origin_required and (
+            request.headers.get("sec-fetch-site", "") in {"cross-site", "same-site"}
+            or ("origin" in request.headers and not _same_origin(request, request.headers["origin"]))
+        ):
             error = "请从 CreatorHub 同源页面发起请求"
         if error:
             await JSONResponse({"detail": error}, status_code=403,

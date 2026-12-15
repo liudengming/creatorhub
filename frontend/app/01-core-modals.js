@@ -446,6 +446,7 @@ function _uiClose(val) {
   modalClosed(modal);
   document.removeEventListener("keydown", _uiKey);
   const r = _uiResolve; _uiResolve = null; _uiGetVal = null; _uiSubmit = null;
+  modal.dispatchEvent(new Event("creatorhub:editor-closed"));
   if (r) r(val);
 }
 function _uiKey(e) {
@@ -502,6 +503,7 @@ async function uiModalOk() {
 function _uiOpen(title, hint, { okText = "确定", danger = false, wide = false, submit = null, icon = "i-edit", busyText = "保存中", noticeText = undefined, hideCancel = false } = {}) {
   const previousExtraAction = $("ui-extra-action");
   if (previousExtraAction) previousExtraAction.remove();
+  $("ui-remote-scan")?.remove();
   const cancelBtn = document.querySelector("#ui-actions > .ghost");
   if (cancelBtn) cancelBtn.hidden = !!hideCancel;
   $("ui-title").textContent = title || "";

@@ -9,6 +9,7 @@ import time
 
 from sqlmodel import select
 
+from app.services.account_works import AccountWorkWriter
 from app.browser import fetch_account_works, fetch_bili_self_profile, fetch_channels_self_profile, fetch_douyin_account_works_api, fetch_facebook_self_profile, fetch_ig_self_profile, fetch_ks_creator_profile, fetch_ks_self_profile, fetch_rednote_self_profile, fetch_self_profile, fetch_twitter_self_profile, fetch_xhs_self_profile, fetch_youtube_self_profile
 from app.browser.tiktok_fetcher import fetch_tiktok_self_profile
 from app.db import get_session
@@ -1718,25 +1719,18 @@ class HealthProbeMixin:
         now = datetime.utcnow()
         zero_hours = self.cfg.engine.work_health_zero_play_hours
         cutoff = time.time() - self.cfg.engine.work_health_recent_days * 86400
-        # 该平台是否真的暴露播放量:有任一作品 play>0 才启用「0播」判定,避免对不报播放量的
-        # 平台(web 抖音等)误报。
-        play_reliable = any((w.get("play_count") or 0) > 0 for w in items)
+        # 尚未明确标记缺失播放量的适配器，继续用批次内正数确认来源可用。
+        explicit_play = {"shipinhao", "kuaishou", "rednote", "tiktok"}
+        play_reliable = platform in explicit_play or any((w.get("play_count") or 0) > 0 for w in items)
         alerts = []
         with get_session() as s:
+            writer = AccountWorkWriter(s, account_id, platform, now)
             acc = s.get(DouyinAccount, account_id)
             nick = (acc.nickname if acc else "") or f"账号{account_id}"
             for w in items:
-                rec = s.exec(select(AccountWork).where(
-                    AccountWork.account_id == account_id,
-                    AccountWork.item_id == w["item_id"])).first()
-                if rec:
-                    for k, v in w.items():
-                        setattr(rec, k, v)
-                    rec.fetched_at = now
-                else:
-                    rec = AccountWork(platform=platform, account_id=account_id,
-                                      fetched_at=now, **w)
-                    s.add(rec); s.flush()
+                rec, created = writer.upsert(w)
+                if created:
+                    s.flush()
                 ct = rec.create_time or 0
                 if ct and ct < cutoff:
                     s.add(rec); continue          # 太老,不体检
@@ -1747,7 +1741,7 @@ class HealthProbeMixin:
                                    else "⚠️ 作品状态异常",
                                    f"{nick}:「{title}」当前状态「{st}」"))
                     rec.status_alerted = st
-                if play_reliable and ct:
+                if play_reliable and w.get("play_count") == 0 and ct:
                     age_h = (time.time() - ct) / 3600
                     if (age_h >= zero_hours and (rec.play_count or 0) == 0
                             and not rec.zero_play_alerted):

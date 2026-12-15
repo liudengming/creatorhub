@@ -1,0 +1,45 @@
+"""Apply normalized work updates inside the caller's SQLite transaction."""
+from collections.abc import Mapping
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import false, update
+from sqlmodel import Session, select
+
+from app.models import AccountWork
+
+
+_WORK_FIELDS = AccountWork.model_fields.keys() - {
+    "id", "platform", "account_id", "item_id", "created_at", "fetched_at",
+}
+
+
+class AccountWorkWriter:
+    def __init__(self, session: Session, account_id: int, platform: str, fetched_at: datetime):
+        self.session = session
+        self.account_id = account_id
+        self.platform = platform
+        self.fetched_at = fetched_at
+        # Reserve SQLite's write lock before the lookup. Existing databases can
+        # contain duplicate items, so introducing a unique index here would
+        # require migrating references to those rows.
+        session.exec(update(AccountWork).where(false()).values(fetched_at=fetched_at))
+        self.rows = {}
+        for row in session.exec(select(AccountWork).where(
+                AccountWork.account_id == account_id).order_by(AccountWork.id)):
+            self.rows.setdefault(row.item_id, row)
+
+    def upsert(self, item: Mapping[str, Any], *, media_type_on_insert: str = "video") -> tuple[AccountWork, bool]:
+        item_id = item["item_id"]
+        row = self.rows.get(item_id)
+        created = row is None
+        if created:
+            row = AccountWork(platform=self.platform, account_id=self.account_id, item_id=item_id,
+                              media_type=media_type_on_insert)
+            self.rows[item_id] = row
+        for key, value in item.items():
+            if key in _WORK_FIELDS and value is not None and (key != "raw_json" or value):
+                setattr(row, key, value)
+        row.fetched_at = self.fetched_at
+        self.session.add(row)
+        return row, created

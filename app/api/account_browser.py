@@ -18,6 +18,7 @@ from app.platforms.rednote import has_web_session as rednote_has_web_session
 from app.risk import OperationKind
 from app.services import account_profiles as account_profiles_service
 from app.services import login_sessions as login_sessions_service
+from app.services.login_tasks import account_login_pending
 
 router = APIRouter()
 log = logging.getLogger("creatorhub.browser")
@@ -234,6 +235,8 @@ async def open_account_browser(
     共享网络出口或全局可视操作锁，因此不同账号/平台窗口可以并存。"""
     if app_runtime.browser is None:
         raise HTTPException(503, "浏览器未就绪")
+    if account_login_pending(account_id):
+        raise HTTPException(409, "该账号已有扫码任务，请等待完成或取消")
     with get_session() as s:
         acc = s.get(DouyinAccount, account_id)
         if not acc:

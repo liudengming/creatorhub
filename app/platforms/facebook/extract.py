@@ -16,6 +16,7 @@ import json
 import re
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
+from app.work_snapshots import serialize_work_snapshot
 from .protocol import parse_members_count
 from .resolve import normalize_facebook_url, resolve_facebook_post_ref
 from .urls import FACEBOOK_BASE, post_url
@@ -668,6 +669,7 @@ def parse_facebook_creator_work(raw: Any) -> Optional[Dict[str, Any]]:
     likes, comments, shares, plays = _extract_counts(node)
     return {
         "item_id": aw.aweme_id,
+        "raw_json": serialize_work_snapshot(raw),
         "desc": aw.desc,
         "media_type": aw.media_type,
         "cover_url": aw.cover or "",

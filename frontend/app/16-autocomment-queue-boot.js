@@ -1301,7 +1301,7 @@ async function recoverQueueItem(button, changeAccount = false) {
   if (!item?.help || item.status === "uncertain" || button.disabled) return;
   const action = changeAccount && item.help.can_change
     ? (item.queue_type === "collections" ? "resume" : "edit") : item.help.action;
-  if (action === "login") return relogin(item.account_id, item.help.login.scope);
+  if (action === "login") return chooseAccountRelogin(item.account_id, item.help.login.scope);
   if (action === "risk") {
     openTaskQueueSource("risk-control", null, item.platform);
     globalThis.CreatorHubWorkbench?.showSection?.("risk-control", "status");
@@ -2231,6 +2231,7 @@ window.CreatorHubBridge = {
   launchPlatformLogin,
   accountActions: {
     openBrowser: id => openAccountBrowser(Number(id)),
+    chooseRelogin: (id, platform, label, scope = "auto") => chooseAccountRelogin(Number(id), scope, platform, label),
     relogin: (id, scope = "auto") => relogin(Number(id), scope),
     refreshProfile: id => refreshProfile(Number(id)),
     setProxy: id => setProxy(Number(id)),

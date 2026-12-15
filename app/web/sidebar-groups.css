@@ -1,0 +1,95 @@
+#main-sidebar .sidebar-group {
+  min-width: 0;
+  padding: 3px 0;
+}
+
+#main-sidebar .sidebar-group-trigger {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 11px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--mut);
+  font-size: 13px;
+  font-weight: 650;
+  text-align: left;
+}
+
+#main-sidebar .sidebar-group-trigger:hover,
+#main-sidebar .sidebar-group-trigger[aria-expanded="true"] {
+  background: var(--surface-2);
+  color: var(--fg-strong);
+}
+
+#main-sidebar .sidebar-group-trigger.has-active-page {
+  color: var(--acc);
+}
+
+#main-sidebar .sidebar-group-trigger > span {
+  flex: 1;
+}
+
+#main-sidebar .sidebar-group-icon,
+#main-sidebar .sidebar-group-chevron {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+#main-sidebar .sidebar-group-chevron {
+  width: 13px;
+  height: 13px;
+}
+
+#main-sidebar .sidebar-group-trigger[aria-expanded="true"] .sidebar-group-chevron {
+  transform: rotate(180deg);
+}
+
+#main-sidebar .sidebar-group-items {
+  position: relative;
+  display: grid;
+  gap: 3px;
+  margin: 6px 0 4px 18px;
+  padding-inline-start: 8px;
+}
+
+#main-sidebar .sidebar-group-items::before {
+  content: "";
+  position: absolute;
+  inset: 3px auto 3px 0;
+  width: 1px;
+  border-radius: 1px;
+  background: linear-gradient(transparent, var(--line) 16%, var(--line) 84%, transparent);
+  pointer-events: none;
+}
+
+#main-sidebar .sidebar-group-items .navitem {
+  font-size: 12.5px;
+  min-height: 36px;
+  padding: 7px 8px;
+  gap: 7px;
+}
+
+#main-sidebar .sidebar-group-items .navitem.active::before {
+  inset: calc(50% - 9px) auto auto -9px;
+  width: 8px;
+  height: 10px;
+  border: solid var(--acc);
+  border-width: 0 0 1px 1px;
+  border-radius: 0 0 0 5px;
+  background: transparent;
+  box-shadow: none;
+  pointer-events: none;
+}
+
+@media (max-width: 860px), (pointer: coarse) {
+  #main-sidebar .sidebar-group-trigger,
+  #main-sidebar .sidebar-group-items .navitem {
+    min-height: 44px;
+  }
+}

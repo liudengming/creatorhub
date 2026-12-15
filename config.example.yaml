@@ -85,6 +85,8 @@ engine:
 
   # ── 多账号风控隔离 ──
   profiles_dir: ./data/profiles   # 每账号独立持久化浏览器 profile 根目录
+  interactive_login_concurrency: 2  # 实例内扫码并发上限，本机可见扫码最多一个
+  interactive_login_queue_size: 20  # 等待扫码的任务上限，0 表示无空位时拒绝
   max_live_contexts: 6            # 同时常驻的浏览器 context 上限(LRU 驱逐,控内存;20+账号无需全开)
   browser_backend: local          # local=本地 Patchright/系统 Chrome CDP;fingerprint_chromium=开源指纹内核(多号防关联推荐);账号级另支持绑定 AdsPower 指纹浏览器
   browser_force_headed: false     # 全平台后台任务强制使用有头浏览器（规避 headless 渲染特征）

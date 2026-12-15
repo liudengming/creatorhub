@@ -9,7 +9,6 @@ import json
 import logging
 import os
 import shutil
-import uuid
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -29,7 +28,8 @@ from app.progress_hub import progress_hub
 from app.risk import OperationKind, RiskController
 from app.services import account_profiles as account_profiles_service
 from app.services import browser_runtimes as browser_runtimes_service
-from app.services import login_flows as login_flows_service
+from app.services.login_strategies import relogin_uses_creator
+from app.services.login_tasks import account_login_pending, start_login
 from app.services import login_sessions as login_sessions_service
 from app.services import proxies as proxies_service
 from app.services.session_keepalive import inspect_session_expiry
@@ -612,9 +612,7 @@ async def del_account(account_id: int):
     shared_profile = False
     runtime_cleanup_error = ""
     counts = {"canceled_tasks": 0, "disabled_rules": 0, "disabled_monitors": 0}
-    if any(state.get("account_id") == account_id
-           and state.get("status") in login_sessions_service._ACTIVE_LOGIN_STATUSES
-           for state in app_runtime.login_tasks.values()):
+    if account_login_pending(account_id):
         raise HTTPException(409, "该账号正在登录，请先完成或关闭登录窗口")
     lock_for = getattr(app_runtime.browser, "lock_for", None)
     lock = lock_for(f"acc:{account_id}") if callable(lock_for) else asyncio.Lock()
@@ -831,54 +829,32 @@ async def relogin_start(account_id: int, scope: str = "auto"):
         requested_scope = str(scope or "auto").strip().lower()
         if requested_scope not in {"auto", "read", "creator"}:
             raise HTTPException(400, "登录范围取值无效")
-        if platform in ("xhs", "rednote", "kuaishou", "douyin"):
-            if requested_scope != "auto":
-                is_creator = requested_scope == "creator"
-            elif platform == "xhs" and acc.xhs_read_expired != acc.xhs_creator_expired:
-                is_creator = acc.xhs_creator_expired
-            elif platform in ("rednote", "kuaishou"):
-                # 快手与海外小红书主站扫码即可同时支持读取与发布，仅在账号完全没有主站态
-                # （纯创作者登录账号）时，auto 才回落到创作者中心登录。
-                is_creator = bool(acc.creator_storage_state) and not bool(acc.storage_state)
-            else:
-                is_creator = bool(acc.creator_storage_state)
-        else:
-            # 其余平台均为单一会话登录，统一走主登录流程以同步更新 storage_state 与 creator_storage_state。
-            is_creator = False
+        is_creator = relogin_uses_creator(acc, requested_scope)
 
-    reused = await login_sessions_service._reuse_or_reject_interactive_login(
-        platform, is_creator, account_id)
-    if reused is not None:
-        reused["login_scope"] = "creator" if is_creator else "read"
-        return reused
-
-    with get_session() as s:
-        acc = s.get(DouyinAccount, account_id)
-        if not acc:
-            raise HTTPException(404, "账号不存在")
-        # 重登会清空旧认证 Cookie；完成扫码校验前账号不应继续显示“正常”。
-        other_scope_available = (
-            platform == "xhs" and (
-                (not is_creator and has_publish_session(acc))
-                or (is_creator and has_collection_session(acc))
+    def invalidate_old_login():
+        with get_session() as s:
+            acc = s.get(DouyinAccount, account_id)
+            if not acc:
+                raise HTTPException(404, "账号不存在")
+            # 重登会清空旧认证 Cookie；完成扫码校验前账号不应继续显示“正常”。
+            other_scope_available = (
+                platform == "xhs" and (
+                    (not is_creator and has_publish_session(acc))
+                    or (is_creator and has_collection_session(acc))
+                )
             )
-        )
-        if not other_scope_available:
-            acc.status = "invalid"
-        if platform == "xhs":
-            if is_creator:
-                acc.xhs_creator_expired = True
-            else:
-                acc.xhs_read_expired = True
-        acc.login_revision += 1
-        s.add(acc)
-        s.commit()
-    task_id = uuid.uuid4().hex
-    app_runtime.login_tasks[task_id] = login_sessions_service._login_task_state(
-        status="opening", platform=platform, creator=is_creator,
-        account_id=account_id)
-    asyncio.create_task(login_flows_service._run_login(task_id, creator=is_creator, account_id=account_id,
-                                   platform=platform))
-    return {"task_id": task_id, "status": "opening",
-            "login_scope": "creator" if is_creator else "read",
-            "hint": "已打开浏览器窗口,请扫码重新登录该账号"}
+            if not other_scope_available:
+                acc.status = "invalid"
+            if platform == "xhs":
+                if is_creator:
+                    acc.xhs_creator_expired = True
+                else:
+                    acc.xhs_read_expired = True
+            acc.login_revision += 1
+            s.add(acc)
+            s.commit()
+    result, _ = await start_login(
+        platform=platform, creator=is_creator, account_id=account_id,
+        hint="已打开浏览器窗口,请扫码重新登录该账号", before_start=invalidate_old_login,
+    )
+    return {**result, "login_scope": "creator" if is_creator else "read"}

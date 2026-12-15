@@ -351,6 +351,7 @@ async def fetch_youtube_channel_videos(
     max_scrolls: int = 6,
     limit: int = 30,
     include_shorts: bool = False,
+    include_raw: bool = False,
     block_media: bool = False,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any], str]:
     """在账号隔离浏览器中抓取指定频道的视频（被动拦截 `/youtubei/v1/browse` + `ytInitialData`）。"""
@@ -378,6 +379,7 @@ async def fetch_youtube_channel_videos(
                 default_channel_id=str(profile.get("uid") or ""),
                 default_handle=str(profile.get("unique_id") or ""),
                 default_avatar=str(profile.get("avatar") or ""),
+                include_raw=include_raw,
             )
             if rows:
                 browse_responses += 1
@@ -402,6 +404,7 @@ async def fetch_youtube_channel_videos(
                 default_channel_id=str(profile.get("uid") or ""),
                 default_handle=str(profile.get("unique_id") or ""),
                 default_avatar=str(profile.get("avatar") or ""),
+                include_raw=include_raw,
             )
             for r in rows:
                 collected.setdefault(r["video_id"], r)
@@ -474,6 +477,7 @@ async def fetch_youtube_channel_videos(
                     default_channel_id=str(profile.get("uid") or ""),
                     default_handle=str(profile.get("unique_id") or ""),
                     default_avatar=str(profile.get("avatar") or ""),
+                    include_raw=include_raw,
                 )
                 for r in s_rows:
                     collected.setdefault(r["video_id"], r)

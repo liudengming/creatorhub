@@ -101,7 +101,7 @@ chmod +x start.sh
 ./start.sh
 ```
 
-First launch automatically creates `.venv`, installs dependencies and browser components, generates `config.yaml`, and opens `http://127.0.0.1:8000`.
+First launch automatically creates `.venv`, installs dependencies and browser components, and generates `config.yaml`. When the server is ready, visit `http://127.0.0.1:8000`. Pass `--open` to launch the browser automatically.
 
 ## Tech Stack
 

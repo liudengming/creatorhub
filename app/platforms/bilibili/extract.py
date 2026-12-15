@@ -8,6 +8,7 @@ import xml.etree.ElementTree as ET
 import zlib
 from typing import Any, List, Mapping, Optional
 
+from app.work_snapshots import serialize_work_snapshot
 from ..douyin.extract import Aweme, MediaItem, safe_title  # noqa: F401
 from .resolve import av_to_bv
 
@@ -278,6 +279,7 @@ def parse_bili_creator_work(arc_audit: Mapping[str, Any]) -> Optional[dict]:
 
     return {
         "item_id": bvid,
+        "raw_json": serialize_work_snapshot(arc_audit),
         "aid": aid,
         "desc": title,
         "media_type": "video",

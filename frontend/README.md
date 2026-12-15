@@ -16,7 +16,7 @@ npm run build:ui
 - `announcements.jsx`：系统公告与使用注意事项弹窗组件（支持远程拉取更新与本地内置兜底，替代旧版新手向导）。
 - `agent.jsx`、`agent.css`：AI 助手浮窗组件与样式源码。
 - `ui/primitives.jsx`、`ui/motion.js`：基于 Radix UI 的抽屉、标签页、菜单、自定义下拉选择器与动效原语。
-- `brand.svg`：原始 Logo，独立于通用图标。
+- `favicon.ico`：自定义品牌源文件，使用带 PNG 帧的 ICO。运行 `npm run build:ui` 和 `npm run build:desktop` 更新两端资源。默认品牌来自 `brand.svg`。
 - `icons.mjs`：生成本地 Lucide 图标集合，保留已有图标 ID。
 - `app/web/appearance.css`、`workbench.css`：共享样式。
 - `app/web/index.html`、`app/web/app.js`、`app/web/agent.css`、`app/web/workbench.js`：随项目提供的构建产物（支持无 Node 环境直接运行），**请勿直接手工编辑产物文件**，修改 `frontend/` 下对应源码后运行 `npm run build:ui` 重新生成。

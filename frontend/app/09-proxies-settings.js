@@ -657,13 +657,25 @@ async function testProxy(id) {
   refreshAccounts();
   window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
 }
+async function chooseAccountRelogin(id, scope = "auto", platform, label) {
+  const account = findAnyAccount(id);
+  const capabilities = await getRemoteLoginCapabilities();
+  const scopes = capabilities[account?.platform || platform];
+  if (scopes?.length && account?.browser_backend !== "adspower") {
+    return startRemoteCreatorLogin(account?.platform || platform, id,
+      label || account?.alias || account?.nickname || `账号 #${id}`, scope);
+  }
+  return relogin(id, scope);
+}
+
 async function relogin(id, scope = "auto") {
   const btn = evtBtn();
   await withBusy(btn, "启动中", async () => {
     try {
       const res = await api("/api/accounts/" + id + "/relogin/start?scope=" + encodeURIComponent(scope), { method: "POST" });
       const label = res.login_scope === "creator" ? "创作平台" : "主站读取";
-      toast("已打开" + label + "浏览器窗口,请扫码登录该账号", "info");
+      toast(res.status === "queued" ? loginQueueText(res.queue_position)
+        : "正在打开" + label + "浏览器窗口，请在窗口就绪后扫码", "info");
       pollReloginTask(res.task_id);
     } catch (e) { toast("启动失败:" + e.message, "err"); }
   });
@@ -671,9 +683,15 @@ async function relogin(id, scope = "auto") {
 function pollReloginTask(tid) {
   let t = null;
   let persistedShown = false;
+  let wasQueued = false;
   const tick = async () => {
     try {
       const r = await api("/api/login/browser/poll?task_id=" + tid);
+      if (r.status === "queued") wasQueued = true;
+      if (r.status === "opening" && wasQueued) {
+        wasQueued = false;
+        toast("已轮到该账号，正在打开扫码窗口", "info");
+      }
       if (r.status === "persisted" && !persistedShown) {
         persistedShown = true;
         toast("扫码已确认，正在校验登录态", "info");

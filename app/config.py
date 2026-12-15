@@ -14,6 +14,8 @@ import yaml
 class EngineConfig:
     scan_interval_seconds: int = 300
     worker_pool_size: int = 2          # 下载并发(跨作品)
+    interactive_login_concurrency: int = 2
+    interactive_login_queue_size: int = 20
     scan_concurrency: int = 2          # 同时抓取的目标数(并发浏览器上下文)
     collection_concurrency: int = 2    # 同时执行的关键词/创作者采集任务数(同账号与同出口仍串行)
     block_media_resources: bool = False  # 屏蔽图片/视频/字体加载(省带宽但可能打断抖音 SPA 致拿不到数据,默认关)
@@ -269,6 +271,13 @@ def load_config(path: str | None = None) -> Config:
         e = raw.get("engine", {})
         cfg.engine = EngineConfig(**{k: v for k, v in e.items()
                                      if k in EngineConfig.__dataclass_fields__})
+        for name, minimum, maximum in (
+            ("interactive_login_concurrency", 1, 16),
+            ("interactive_login_queue_size", 0, 100),
+        ):
+            value = getattr(cfg.engine, name)
+            if type(value) is not int or not minimum <= value <= maximum:
+                raise ValueError(f"engine.{name} 必须是 {minimum} 到 {maximum} 的整数")
         if cfg.engine.xhs_browser_mode == "playwright":
             cfg.engine.xhs_browser_mode = "patchright"
         xhs_read_mode = str(

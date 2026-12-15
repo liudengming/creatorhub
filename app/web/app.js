@@ -447,6 +447,7 @@ function _uiClose(val) {
   modalClosed(modal);
   document.removeEventListener("keydown", _uiKey);
   const r = _uiResolve; _uiResolve = null; _uiGetVal = null; _uiSubmit = null;
+  modal.dispatchEvent(new Event("creatorhub:editor-closed"));
   if (r) r(val);
 }
 function _uiKey(e) {
@@ -503,6 +504,7 @@ async function uiModalOk() {
 function _uiOpen(title, hint, { okText = "确定", danger = false, wide = false, submit = null, icon = "i-edit", busyText = "保存中", noticeText = undefined, hideCancel = false } = {}) {
   const previousExtraAction = $("ui-extra-action");
   if (previousExtraAction) previousExtraAction.remove();
+  $("ui-remote-scan")?.remove();
   const cancelBtn = document.querySelector("#ui-actions > .ghost");
   if (cancelBtn) cancelBtn.hidden = !!hideCancel;
   $("ui-title").textContent = title || "";
@@ -2151,7 +2153,7 @@ function updatePageContext(name = CURRENT_TAB) {
   if ($("page-desc")) $("page-desc").textContent = effectiveDesc;
   if ($("page-platform")) $("page-platform").textContent = showGlobalLabel ? "全平台矩阵" : pfName;
   if ($("page-kicker")) $("page-kicker").textContent = showGlobalLabel ? "跨 11 大平台全局视角" : (pfIsChannels(PLATFORM) ? "本账号工作台" : "单平台精细工作台");
-  document.title = `${effectiveTitle} · ${showGlobalLabel ? "全平台" : (PF_NAME[PLATFORM] || "")} | CreatorHub`;
+  document.title = `${effectiveTitle} · ${showGlobalLabel ? "全平台" : (PF_NAME[PLATFORM] || "")} | 创作者中心`;
   globalThis.CreatorHubWorkbench?.navigate?.();
 }
 // 是否支持「发布」面板
@@ -3790,6 +3792,9 @@ async function choosePreLoginBrowserBackend({ platform = "" } = {}) {
   try {
     catalog = await api("/api/browser-backends");
     preLoginBrowserCatalog = catalog;
+    if (remoteScope && !capabilities[pf]?.some(scope => remoteScope === "auto" || scope === remoteScope)) {
+      remoteScope = "";
+    }
   } catch (e) {
     toast("读取登录环境失败：" + e.message, "err");
     return null;
@@ -4216,17 +4221,32 @@ function mountAdspowerPickerControl(container, {
     emitSummary,
   };
 }
+let remoteLoginCapabilities;
+
+function getRemoteLoginCapabilities() {
+  if (!remoteLoginCapabilities) {
+    remoteLoginCapabilities = api("/api/login/remote/capabilities", { quiet: true }).catch(() => {
+      remoteLoginCapabilities = null;
+      return {};
+    });
+  }
+  return remoteLoginCapabilities;
+}
+
 // 扫码前一体化环境与代理配置：将「选浏览器内核 + 指纹模式 + 选代理」合并为单步弹窗
-async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
+async function preparePreLoginEnvironment({ platform = PLATFORM, remoteScope = "auto" } = {}) {
+  await remoteLoginCleanup;
   const pf = platform || "douyin";
   const domestic = isDomesticPlatform(pf);
   const isXhs = pf === "xhs";
   const pfName = (typeof PF_NAME !== "undefined" && PF_NAME[pf]) ? PF_NAME[pf] : pf;
   let catalog, opts = [];
   try {
-    [catalog, opts] = await Promise.all([
+    let capabilities;
+    [catalog, opts, capabilities] = await Promise.all([
       api("/api/browser-backends"),
       api("/api/proxies/options").catch(() => []),
+      remoteScope ? getRemoteLoginCapabilities() : {},
     ]);
     preLoginBrowserCatalog = catalog;
   } catch (e) {
@@ -4246,6 +4266,9 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
     _uiResolve = resolve; _uiCancelVal = null;
     let fpMode = "auto";
     let latestSummary = "";
+    let inviteRequested = false;
+    let inviteActive = false;
+    let inviteWindow = null;
     const body = $("ui-body");
     body.innerHTML = `
       <div class="prelogin-section">
@@ -4284,7 +4307,16 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
           <span class="mut" style="font-size:11px">建议一号一独立代理防关联</span>
         </div>
         <div id="pl-proxy-mount"></div>
-      </div>`;
+      </div>
+      ${remoteScope ? `<div id="pl-remote-section">
+        <p id="pl-remote-status" class="prelogin-env-hint" role="status" hidden></p>
+        <div id="pl-remote-link" class="stack" hidden>
+          <label class="field" for="pl-remote-url">远程登录地址</label>
+          <input id="pl-remote-url" type="text" readonly>
+          <a id="pl-remote-open" target="_blank" rel="noopener">打开远程登录页</a>
+          <button id="pl-remote-copy" class="ghost sm" type="button">复制地址</button>
+        </div>
+      </div>` : ""}`;
 
     const backendSel = $("pl-backend");
     enhanceSelect(backendSel);
@@ -4292,6 +4324,29 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
     const compatNoteEl = $("pl-compat-note");
     const adsSection = $("pl-adspower-section");
     const proxySection = $("pl-proxy-section");
+    const remoteButton = remoteScope ? document.createElement("button") : null;
+    const remoteStatus = $("pl-remote-status");
+    const remoteLink = $("pl-remote-link");
+    const remoteField = $("pl-remote-url");
+    if (remoteButton) {
+      remoteButton.id = "ui-remote-scan";
+      remoteButton.className = "ghost";
+      remoteButton.type = "button";
+      remoteButton.textContent = "远程扫码登录";
+      remoteButton.onclick = async () => {
+        if (_uiBusy || inviteActive || effectiveFor(backendSel.value) === "adspower") return;
+        inviteWindow = prepareRemoteLoginTab();
+        inviteRequested = true;
+        try { await uiModalOk(); }
+        finally {
+          inviteRequested = false;
+          inviteWindow?.close();
+          inviteWindow = null;
+          remoteButton.disabled = inviteActive || effectiveFor(backendSel.value) === "adspower";
+        }
+      };
+      $("pl-remote-copy").onclick = () => copyRemoteCreatorLogin(remoteField);
+    }
 
     const adsPicker = mountAdspowerPickerControl($("pl-adspower-mount"), {
       platform: pf,
@@ -4313,6 +4368,16 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
       const eff = effectiveFor(backendSel.value);
       const isFp = eff === "fingerprint_chromium";
       const isAds = eff === "adspower";
+      if (remoteButton) {
+        remoteButton.disabled = isAds || inviteActive;
+        if (!inviteActive && !remoteStatus.textContent) {
+          remoteStatus.hidden = !isAds;
+          remoteStatus.textContent = isAds ? "AdsPower 环境请使用本机扫码。" : "";
+        } else if (!inviteActive && !isAds && remoteStatus.textContent === "AdsPower 环境请使用本机扫码。") {
+          remoteStatus.hidden = true;
+          remoteStatus.textContent = "";
+        }
+      }
       if (fpRow) fpRow.hidden = !isFp;
       if (adsSection) adsSection.hidden = !isAds;
       if (proxySection) proxySection.hidden = isAds;
@@ -4334,7 +4399,7 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
       if (okBtn && !_uiBusy) {
         const nextTxt = (isFp && fpMode === "custom")
           ? "下一步：配置指纹"
-          : (isAds ? "启动 AdsPower 并登录" : "开始扫码登录");
+          : (isAds ? "启动 AdsPower 并登录" : remoteScope ? "本机扫码登录" : "开始扫码登录");
         okBtn.innerHTML = `<svg aria-hidden="true"><use href="#${(isFp && fpMode === "custom") ? "i-fingerprint" : "i-qr"}"/></svg>${esc(nextTxt)}`;
       }
     };
@@ -4380,7 +4445,9 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
     };
     _uiOpen(
       `配置扫码登录环境 · ${pfName}`,
-      domestic
+      remoteScope
+        ? "配置本次登录使用的浏览器和代理，然后选择本机或远程扫码登录。"
+        : domestic
         ? "一次确认浏览器内核与独立代理即可直接弹出扫码窗口。"
         : "海外平台建议绑定境外独立代理，确认后直接打开独立登录窗口。",
       {
@@ -4390,6 +4457,10 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
         busyText: "准备中",
         noticeText: latestSummary,
         submit: async payload => {
+          if (inviteActive) {
+            uiEditorNotice("已有远程邀请在等待登录。");
+            return false;
+          }
           if (payload.isAdsPower) {
             if (!payload.adsId) {
               throw new Error("请先选择一个 AdsPower 环境或手动输入环境 ID");
@@ -4397,9 +4468,46 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
             return;
           }
           await picker.validateAndCommitCustom(payload.choice);
+          if (!inviteRequested) return;
+          payload.remote = true;
+          if (payload.fpMode === "custom") {
+            payload.remoteWindow = inviteWindow;
+            inviteWindow = null;
+            return;
+          }
+          const modal = $("uimodal");
+          const target = inviteWindow;
+          inviteWindow = null;
+          const hideLink = () => {
+            remoteField.value = "";
+            $("pl-remote-open").removeAttribute("href");
+            remoteLink.hidden = true;
+          };
+          inviteActive = true;
+          remoteButton.disabled = true;
+          remoteStatus.hidden = false;
+          remoteStatus.textContent = "正在打开平台登录页…";
+          runRemoteLogin({
+            platform: pf, scope: remoteScope, accountId: null, target,
+            environment: { browserBackend: payload.browserBackend, proxy: payload.choice.proxy },
+            dialog: modal, closeEvent: "creatorhub:editor-closed", status: remoteStatus,
+            onInvite(result, opened) {
+              remoteField.value = result.url;
+              $("pl-remote-open").href = result.url;
+              remoteLink.hidden = false;
+              uiEditorNotice(opened ? "远程登录页已在新标签页打开。" : "请点击「打开远程登录页」。");
+            },
+            hideLink,
+          }).finally(() => {
+            inviteActive = false;
+            if (remoteButton.isConnected) remoteButton.disabled = effectiveFor(backendSel.value) === "adspower";
+            hideLink();
+          });
+          return false;
         },
       },
     );
+    if (remoteButton) $("ui-ok").after(remoteButton);
     syncOkLabel();
   });
 
@@ -4409,13 +4517,22 @@ async function preparePreLoginEnvironment({ platform = PLATFORM } = {}) {
   let fingerprint = "";
   if (result.fpMode === "custom") {
     fingerprint = await configurePreLoginFingerprint(result.browserBackend, pf);
-    if (fingerprint === null) return null;
+    if (fingerprint === null) {
+      result.remoteWindow?.close();
+      return null;
+    }
   }
-  return {
+  const environment = {
     browserBackend: result.browserBackend,
     proxy: result.choice.proxy,
     fingerprint,
   };
+  if (result.remote) {
+    startRemoteCreatorLogin(pf, null, "", remoteScope, environment);
+    await generateRemoteCreatorLogin(result.remoteWindow);
+    return null;
+  }
+  return environment;
 }
 function loginStartUrl(path, proxy, browserBackend) {
   const choice = browserChoiceParts(browserBackend);
@@ -4449,6 +4566,10 @@ async function startLogin() {
     pollLogin(res.task_id);
   } catch (e) { $("qrstatus").textContent = "启动失败: " + e.message; toast("登录启动失败:" + e.message, "err"); }
 }
+function loginQueueText(position) {
+  return position ? "扫码任务排队中 · 当前第 " + position + " 位" : "扫码任务排队中";
+}
+
 function loginEnvironmentText(env) {
   if (!env || !env.backend_label) return "";
   let text = env.backend_label;
@@ -4469,7 +4590,9 @@ function pollLogin(tid) {
       const envText = loginEnvironmentText(res.environment);
       const pxWarn = res.warning || res.environment?.proxy_warning || "";
       const warnHtml = pxWarn ? `<div style="margin-top:6px;color:var(--warn);font-size:12px">⚠️ ${esc(pxWarn)}</div>` : "";
-      if (res.status === "opening") {
+      if (res.status === "queued") {
+        $("qrstatus").textContent = loginQueueText(res.queue_position);
+      } else if (res.status === "opening") {
         const label = envText ? ` · <b>${esc(envText)}</b>` : "";
         $("qrstatus").innerHTML = `${ic("i-refresh")} 正在启动浏览器窗口${label}<br>${esc(res.hint || "正在拉起独立窗口，请稍候…")}${warnHtml}`;
       } else if (res.status === "waiting" && envText) {
@@ -4511,6 +4634,194 @@ function pollLogin(tid) {
   tick();
 }
 
+const remoteLogin = { platform: "", accountId: null, scope: "auto", environment: null, pending: false };
+let remoteLoginCleanup = Promise.resolve();
+
+function stopRemoteCreatorLogin(task) {
+  const stop = () => api("/api/login/remote/cancel?task_id=" + encodeURIComponent(task), { method: "POST", quiet: true });
+  remoteLoginCleanup = remoteLoginCleanup.then(stop).catch(error => toast(error.message, "err"));
+}
+
+function startRemoteCreatorLogin(platform, accountId = null, label = "", scope = "auto", environment = null) {
+  const dialog = $("remote-login-dialog");
+  if (!remoteLogin.pending) {
+    remoteLogin.platform = platform;
+    remoteLogin.accountId = accountId;
+    remoteLogin.scope = scope;
+    remoteLogin.environment = environment;
+    $("remote-login-title").textContent = accountId !== null ? "重新扫码 · " + label
+      : (PF_NAME[platform] || platform) + (scope === "creator" ? "创作者中心登录" : "登录");
+    $("remote-login-status").textContent = accountId !== null
+      ? "选择本机扫码，或在新标签页打开远程扫码页面。"
+      : "选择在本机扫码，或生成远程邀请发给账号本人。";
+  }
+  if (!dialog.open) dialog.showModal();
+}
+
+async function startSelectedLocalLogin() {
+  if (remoteLogin.pending) return;
+  $("remote-login-dialog").close();
+  const { platform, accountId, scope } = remoteLogin;
+  await remoteLoginCleanup;
+  if (accountId !== null) return relogin(accountId, scope);
+  if (platform === "shipinhao") return startChannelsLogin();
+  return scope === "read" ? startXhsLogin() : startXhsCreatorLogin();
+}
+
+function startSelectedRemoteLogin() {
+  if (remoteLogin.pending) return;
+  return generateRemoteCreatorLogin(prepareRemoteLoginTab());
+}
+
+function prepareRemoteLoginTab() {
+  const tab = window.open("about:blank", "_blank");
+  if (tab) tab.opener = null;
+  return tab;
+}
+
+function requestRemoteCreatorLogin(platform, scope, accountId, environment) {
+  const path = "/api/login/remote/start";
+  const query = new URLSearchParams({ platform, scope });
+  if (accountId !== null) query.set("account_id", accountId);
+  const url = environment
+    ? loginStartUrl(path, environment.proxy, environment.browserBackend) + "&" + query
+    : path + "?" + query;
+  return api(url, loginStartOptions(environment?.fingerprint));
+}
+
+function openRemoteLoginAddress(target, url) {
+  if (!target || target.closed) return false;
+  try {
+    target.location.replace(url);
+    return true;
+  } catch {
+    target.close();
+    return false;
+  }
+}
+
+async function generateRemoteCreatorLogin(target = null) {
+  if (remoteLogin.pending) return;
+  const status = $("remote-login-status");
+  const generate = $("remote-login-generate");
+  const access = $("remote-login-access");
+  const field = $("remote-login-url");
+  const link = $("remote-login-link");
+  const copy = $("remote-login-copy");
+  const open = $("remote-login-open");
+  remoteLogin.pending = true;
+  generate.disabled = true;
+  $("remote-login-local").disabled = true;
+  status.textContent = "正在打开平台登录页…";
+  const dialog = $("remote-login-dialog");
+  const hideLink = () => {
+    field.value = "";
+    open.removeAttribute("href");
+    link.hidden = copy.hidden = true;
+  };
+  try {
+    await runRemoteLogin({
+      ...remoteLogin, target, dialog, closeEvent: "close", status,
+      onInvite(result, opened) {
+        field.value = result.url;
+        open.href = result.url;
+        access.textContent = opened ? "远程登录页已在新标签页打开。" : "请点击「打开远程登录页」，或复制链接。";
+        link.hidden = copy.hidden = false;
+        generate.hidden = true;
+      },
+      hideLink,
+    });
+  } finally {
+    remoteLogin.pending = false;
+    hideLink();
+    generate.hidden = generate.disabled = false;
+    $("remote-login-local").disabled = false;
+  }
+}
+
+async function runRemoteLogin({ platform, scope, accountId, environment, target,
+                                  dialog, closeEvent, status, onInvite, hideLink }) {
+  let dismissed = false;
+  let task = "";
+  let completed = false;
+  let cancellationQueued = false;
+  const cancelTask = () => {
+    if (task && !cancellationQueued) {
+      cancellationQueued = true;
+      stopRemoteCreatorLogin(task);
+    }
+  };
+  const dismiss = () => {
+    dismissed = true;
+    target?.close();
+    cancelTask();
+  };
+  dialog.addEventListener(closeEvent, dismiss, { once: true });
+  try {
+    await remoteLoginCleanup;
+    if (dismissed) return;
+    const result = await requestRemoteCreatorLogin(platform, scope, accountId, environment);
+    task = result.task_id;
+    if (dismissed) return;
+    const opened = openRemoteLoginAddress(target, result.url);
+    onInvite(result, opened);
+    const outcome = await watchRemoteCreatorLogin(task, status, hideLink, accountId !== null, () => dismissed,
+      () => {
+        if (opened && target.closed) cancelTask();
+      });
+    await remoteLoginCleanup;
+    completed = !dismissed;
+    if (outcome === "confirmed" && opened) target.close();
+  } catch (error) {
+    if (!dismissed) status.textContent = error.message;
+  } finally {
+    dialog.removeEventListener(closeEvent, dismiss);
+    if (!completed) {
+      target?.close();
+      cancelTask();
+    }
+  }
+}
+
+async function watchRemoteCreatorLogin(task, status, hideLink, isRelogin, dismissed, checkTab) {
+  while (!dismissed()) {
+    const result = await api("/api/login/remote/status?task_id=" + encodeURIComponent(task), { quiet: true });
+    if (dismissed()) return;
+    if (result.status === "confirmed") {
+      status.textContent = "账号已绑定，可在账号矩阵查看。";
+      if (isRelogin) status.textContent = "原账号已补登，可在账号矩阵查看。";
+      refreshAccounts();
+      window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
+      return result.status;
+    }
+    if (result.status === "expired" || result.status === "error") {
+      status.textContent = result.status === "expired" ? "本次邀请已失效，可以重新生成。" : result.error || "登录未完成，可以重新生成邀请。";
+      return result.status;
+    }
+    checkTab();
+    if (result.claimed) hideLink();
+    const seconds = result.remaining_seconds;
+    const time = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+    const step = result.status === "queued" ? loginQueueText(result.queue_position)
+      : ["validating", "persisted"].includes(result.status) ? "正在校验账号"
+      : result.connected ? "用户正在操作平台登录页"
+      : result.claimed ? "邀请已领取，等待用户重新连接"
+      : "等待领取邀请";
+    status.textContent = step + " · " + time;
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+}
+
+async function copyRemoteCreatorLogin(field = $("remote-login-url")) {
+  try {
+    await navigator.clipboard.writeText(field.value);
+    toast("已复制远程登录链接", "ok");
+  } catch {
+    field.focus();
+    field.select();
+  }
+}
+
 // ─── 创作者登录(自有账号评论模式用) ───
 async function startCreatorLogin() {
   const session = await preparePreLoginEnvironment({ platform: "douyin" });
@@ -4528,7 +4839,7 @@ async function startCreatorLogin() {
 
 // ─── 小红书扫码登录 ───
 async function startXhsLogin() {
-  const session = await preparePreLoginEnvironment({ platform: "xhs" });
+  const session = await preparePreLoginEnvironment({ platform: "xhs", remoteScope: "read" });
   if (!session) return;
   const { browserBackend, proxy, fingerprint } = session;
   $("cookiebox").style.display = "none";
@@ -4550,7 +4861,7 @@ async function startXhsLogin() {
 
 // ─── 小红书创作者登录(发布用) ───
 async function startXhsCreatorLogin() {
-  const session = await preparePreLoginEnvironment({ platform: "xhs" });
+  const session = await preparePreLoginEnvironment({ platform: "xhs", remoteScope: "creator" });
   if (!session) return;
   const { browserBackend, proxy, fingerprint } = session;
   $("cookiebox").style.display = "none";
@@ -4600,7 +4911,7 @@ async function startKsCreatorLogin() {
 
 // ─── 视频号扫码登录(读取/发布共用,微信扫码) ───
 async function startChannelsLogin() {
-  const session = await preparePreLoginEnvironment({ platform: "shipinhao" });
+  const session = await preparePreLoginEnvironment({ platform: "shipinhao", remoteScope: "auto" });
   if (!session) return;
   const { browserBackend, proxy, fingerprint } = session;
   $("cookiebox").style.display = "none";
@@ -5460,12 +5771,12 @@ async function refreshAccounts({ quiet = false } = {}) {
       ? `<div class="mut" style="font-size:11px;margin-top:2px">环境体检 <span class="pill ${environmentCheck.required ? "pending" : "active"}">${environmentCheck.required ? "待打开" : (isAdsPower ? "可手动体检" : "已提示")}</span>${environmentCheck.last_opened_at ? ` · ${new Date(environmentCheck.last_opened_at).toLocaleString()}` : (isAdsPower ? " · 支持随时打开 BrowserScan 自检" : " · 新环境首次启动自动打开")}</div>`
       : "";
     const reloginButton = isXhs && !a.has_read_login
-      ? `<button class="sm warning-action" onclick="relogin(${a.id},'read')">补读取登录</button>`
+      ? `<button class="sm warning-action" onclick="chooseAccountRelogin(${a.id},'read')">补读取登录</button>`
       : (a.status === "invalid"
-          ? `<button class="sm warning-action" onclick="relogin(${a.id})">重新登录</button>`
-          : `<button class="ghost sm" onclick="relogin(${a.id})" title="${isXhs ? "重新扫码登录当前授权" : "重新扫码登录"}">重新登录</button>`);
+          ? `<button class="sm warning-action" onclick="chooseAccountRelogin(${a.id})">重新登录</button>`
+          : `<button class="ghost sm" onclick="chooseAccountRelogin(${a.id})" title="${isXhs ? "重新扫码登录当前授权" : "重新扫码登录"}">重新登录</button>`);
     const creatorLoginButton = isXhs && !a.has_creator
-      ? `<button class="ghost sm" onclick="relogin(${a.id},'creator')">补创作登录</button>` : "";
+      ? `<button class="ghost sm" onclick="chooseAccountRelogin(${a.id},'creator')">补创作登录</button>` : "";
     const accountStatusLabel = a.status === "invalid"
       ? "登录失效" : (isXhs && !a.has_read_login && a.has_creator ? "创作登录正常" : "正常");
     return `<tr data-account-id="${a.id}">
@@ -9644,13 +9955,25 @@ async function testProxy(id) {
   refreshAccounts();
   window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
 }
+async function chooseAccountRelogin(id, scope = "auto", platform, label) {
+  const account = findAnyAccount(id);
+  const capabilities = await getRemoteLoginCapabilities();
+  const scopes = capabilities[account?.platform || platform];
+  if (scopes?.length && account?.browser_backend !== "adspower") {
+    return startRemoteCreatorLogin(account?.platform || platform, id,
+      label || account?.alias || account?.nickname || `账号 #${id}`, scope);
+  }
+  return relogin(id, scope);
+}
+
 async function relogin(id, scope = "auto") {
   const btn = evtBtn();
   await withBusy(btn, "启动中", async () => {
     try {
       const res = await api("/api/accounts/" + id + "/relogin/start?scope=" + encodeURIComponent(scope), { method: "POST" });
       const label = res.login_scope === "creator" ? "创作平台" : "主站读取";
-      toast("已打开" + label + "浏览器窗口,请扫码登录该账号", "info");
+      toast(res.status === "queued" ? loginQueueText(res.queue_position)
+        : "正在打开" + label + "浏览器窗口，请在窗口就绪后扫码", "info");
       pollReloginTask(res.task_id);
     } catch (e) { toast("启动失败:" + e.message, "err"); }
   });
@@ -9658,9 +9981,15 @@ async function relogin(id, scope = "auto") {
 function pollReloginTask(tid) {
   let t = null;
   let persistedShown = false;
+  let wasQueued = false;
   const tick = async () => {
     try {
       const r = await api("/api/login/browser/poll?task_id=" + tid);
+      if (r.status === "queued") wasQueued = true;
+      if (r.status === "opening" && wasQueued) {
+        wasQueued = false;
+        toast("已轮到该账号，正在打开扫码窗口", "info");
+      }
       if (r.status === "persisted" && !persistedShown) {
         persistedShown = true;
         toast("扫码已确认，正在校验登录态", "info");
@@ -22357,7 +22686,7 @@ async function recoverQueueItem(button, changeAccount = false) {
   if (!item?.help || item.status === "uncertain" || button.disabled) return;
   const action = changeAccount && item.help.can_change
     ? (item.queue_type === "collections" ? "resume" : "edit") : item.help.action;
-  if (action === "login") return relogin(item.account_id, item.help.login.scope);
+  if (action === "login") return chooseAccountRelogin(item.account_id, item.help.login.scope);
   if (action === "risk") {
     openTaskQueueSource("risk-control", null, item.platform);
     globalThis.CreatorHubWorkbench?.showSection?.("risk-control", "status");
@@ -23287,6 +23616,7 @@ window.CreatorHubBridge = {
   launchPlatformLogin,
   accountActions: {
     openBrowser: id => openAccountBrowser(Number(id)),
+    chooseRelogin: (id, platform, label, scope = "auto") => chooseAccountRelogin(Number(id), scope, platform, label),
     relogin: (id, scope = "auto") => relogin(Number(id), scope),
     refreshProfile: id => refreshProfile(Number(id)),
     setProxy: id => setProxy(Number(id)),

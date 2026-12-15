@@ -703,12 +703,12 @@ async function refreshAccounts({ quiet = false } = {}) {
       ? `<div class="mut" style="font-size:11px;margin-top:2px">环境体检 <span class="pill ${environmentCheck.required ? "pending" : "active"}">${environmentCheck.required ? "待打开" : (isAdsPower ? "可手动体检" : "已提示")}</span>${environmentCheck.last_opened_at ? ` · ${new Date(environmentCheck.last_opened_at).toLocaleString()}` : (isAdsPower ? " · 支持随时打开 BrowserScan 自检" : " · 新环境首次启动自动打开")}</div>`
       : "";
     const reloginButton = isXhs && !a.has_read_login
-      ? `<button class="sm warning-action" onclick="relogin(${a.id},'read')">补读取登录</button>`
+      ? `<button class="sm warning-action" onclick="chooseAccountRelogin(${a.id},'read')">补读取登录</button>`
       : (a.status === "invalid"
-          ? `<button class="sm warning-action" onclick="relogin(${a.id})">重新登录</button>`
-          : `<button class="ghost sm" onclick="relogin(${a.id})" title="${isXhs ? "重新扫码登录当前授权" : "重新扫码登录"}">重新登录</button>`);
+          ? `<button class="sm warning-action" onclick="chooseAccountRelogin(${a.id})">重新登录</button>`
+          : `<button class="ghost sm" onclick="chooseAccountRelogin(${a.id})" title="${isXhs ? "重新扫码登录当前授权" : "重新扫码登录"}">重新登录</button>`);
     const creatorLoginButton = isXhs && !a.has_creator
-      ? `<button class="ghost sm" onclick="relogin(${a.id},'creator')">补创作登录</button>` : "";
+      ? `<button class="ghost sm" onclick="chooseAccountRelogin(${a.id},'creator')">补创作登录</button>` : "";
     const accountStatusLabel = a.status === "invalid"
       ? "登录失效" : (isXhs && !a.has_read_login && a.has_creator ? "创作登录正常" : "正常");
     return `<tr data-account-id="${a.id}">

@@ -15,6 +15,7 @@ import re
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from app.work_snapshots import serialize_work_snapshot
 from .urls import tweet_url
 
 
@@ -528,6 +529,7 @@ def parse_twitter_creator_work(raw: Any) -> Optional[Dict[str, Any]]:
 
     return {
         "item_id": aw.aweme_id,
+        "raw_json": serialize_work_snapshot(raw),
         "desc": aw.desc,
         "media_type": aw.media_type,
         "cover_url": aw.cover or "",

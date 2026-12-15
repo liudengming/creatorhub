@@ -12,6 +12,7 @@ import asyncio
 import logging
 import tempfile
 
+from app.work_snapshots import serialize_work_snapshot
 from app.browser import (
     fetch_account_works,
     fetch_bili_videos,
@@ -89,6 +90,7 @@ def _build_sample(
     work_status: str = "",
     detail_enriched: bool = False,
     source: str = "",
+    raw_json: str = "",
 ) -> Optional[GrowthSample]:
     iid = str(item_id or "").strip()
     if not iid:
@@ -121,6 +123,7 @@ def _build_sample(
         detail_enriched=bool(detail_enriched),
         approx_metrics=approx,
         source=source,
+        raw_json=raw_json,
     )
 
 
@@ -141,7 +144,7 @@ def _sample_from_account_work_dict(
     raw_play = work.get("play_count")
     if not play_reliable:
         raw_play = None
-    elif platform in {"xhs", "rednote"} and (raw_play is None or raw_play == 0):
+    elif platform == "xhs" and (raw_play is None or raw_play == 0):
         # 小红书网页端无播放量，避免把 0 误记为真实 0 播
         raw_play = None
     elif platform in {"instagram", "facebook"} and work.get("media_type") == "images" and not raw_play:
@@ -175,6 +178,7 @@ def _sample_from_account_work_dict(
         },
         work_status=str(work.get("status") or ""),
         source=source,
+        raw_json=work.get("raw_json") or "",
     )
 
 
@@ -206,6 +210,7 @@ def _sample_from_douyin_raw(raw: dict, *, source: str = "", allow_play: bool = F
             "share_count": stats.get("share_count"),
         },
         source=source,
+        raw_json=serialize_work_snapshot(raw),
     )
 
 
@@ -226,7 +231,9 @@ def _sample_from_xhs_raw(raw: dict, *, platform: str = "xhs", source: str = "") 
     domain = "www.rednote.com" if platform == "rednote" else "www.xiaohongshu.com"
     xsec = str(_first_non_null(raw, "xsec_token", "xsecToken") or _first_non_null(card, "xsec_token", "xsecToken") or "")
     url = f"https://{domain}/explore/{nid}" + (f"?xsec_token={xsec}&xsec_source=pc_feed" if xsec else "")
-    play_raw = _first_non_null(card, "view_count", "play_count") or _first_non_null(inter, "view_count")
+    play_raw = _first_non_null(card, "view_count", "play_count")
+    if play_raw is None:
+        play_raw = _first_non_null(inter, "view_count")
     if play_raw in (0, "0") and platform == "xhs":
         play_raw = None
     return _build_sample(
@@ -245,6 +252,7 @@ def _sample_from_xhs_raw(raw: dict, *, platform: str = "xhs", source: str = "") 
             "share_count": _first_non_null(inter, "share_count", "shareCount") or _first_non_null(card, "shared_count"),
         },
         source=source,
+        raw_json=serialize_work_snapshot(raw),
     )
 
 
@@ -273,6 +281,7 @@ def _sample_from_ks_raw(feed: dict, *, source: str = "") -> Optional[GrowthSampl
             "share_count": _first_non_null(photo, "shareCount"),
         },
         source=source,
+        raw_json=serialize_work_snapshot(feed),
     )
 
 
@@ -338,6 +347,7 @@ def _sample_from_channels_raw(obj: dict, *, source: str = "", is_own_creator: bo
         },
         work_status=str(_first_non_null(obj, "statusText", "auditStatus", "state_desc") or ""),
         source=source,
+        raw_json=serialize_work_snapshot(obj),
     )
 
 
@@ -365,6 +375,7 @@ def _sample_from_tiktok_raw(raw: dict, *, source: str = "") -> Optional[GrowthSa
             "share_count": _first_non_null(stats_node, "shareCount", "share_count") if isinstance(stats_node, dict) else wstats.get("share_count"),
         },
         source=source,
+        raw_json=serialize_work_snapshot(raw),
     )
 
 
@@ -408,6 +419,7 @@ def _sample_from_bili_raw(raw: dict, *, source: str = "", from_space_list: bool 
         },
         work_status=str(_first_non_null(raw, "statusText", "auditStatus", "state_desc") or ""),
         source=source,
+        raw_json=serialize_work_snapshot(raw),
     )
 
 
@@ -469,6 +481,7 @@ async def _inspect_via_share_downloader(
                 "share_count": meta.get("repost_count"),
             },
             source="share_inspect",
+            raw_json=serialize_work_snapshot(meta),
         )
         return sample, ("" if sample else "empty_sample")
     except Exception as exc:
@@ -850,8 +863,6 @@ async def _fetch_growth_samples_core(
                 engine.browser, identity, platform, uid, max_scrolls=max_pages, block_media=block_media
             )
             source = "browser"
-            if platform in {"xhs", "rednote"}:
-                play_reliable = any((w.get("play_count") or 0) > 0 for w in works)
 
         if err and not works:
             return [], source, err
@@ -1186,6 +1197,7 @@ async def _fetch_growth_samples_core(
                     "share_count": None,
                 },
                 source=source,
+                raw_json=raw_detail.get("raw_json") or serialize_work_snapshot(raw_detail),
             )
             if s:
                 return [s], source, ""

@@ -297,6 +297,8 @@ async def lifespan(app: FastAPI):
         raise
     finally:
         log.info("正在优雅停止本地服务与浏览器会话…")
+        from app.services.login_tasks import shutdown_logins
+        await shutdown_logins()
         try:
             from app.agent.runtime import shutdown as shutdown_agent
             await shutdown_agent()

@@ -435,6 +435,7 @@ class YouTubeClient:
         max_items: int = 30,
         max_pages: int = 5,
         include_shorts: bool = False,
+        include_raw: bool = False,
     ) -> Tuple[List[Dict[str, Any]], Dict[str, Any], str]:
         """拉取指定频道的视频列表（支持 Innertube `/browse` 续页与可选 Shorts 合并）。"""
         key, base_url = resolve_youtube_channel_target(channel_ref)
@@ -453,6 +454,7 @@ class YouTubeClient:
             default_channel_id=str(profile.get("uid") or ""),
             default_handle=str(profile.get("unique_id") or ""),
             default_avatar=str(profile.get("avatar") or ""),
+            include_raw=include_raw,
         )
         seen = {row["video_id"] for row in items}
 
@@ -472,6 +474,7 @@ class YouTubeClient:
                 default_channel_id=str(profile.get("uid") or ""),
                 default_handle=str(profile.get("unique_id") or ""),
                 default_avatar=str(profile.get("avatar") or ""),
+                include_raw=include_raw,
             )
             added = 0
             for row in more:
@@ -496,6 +499,7 @@ class YouTubeClient:
                     default_channel_id=str(profile.get("uid") or ""),
                     default_handle=str(profile.get("unique_id") or ""),
                     default_avatar=str(profile.get("avatar") or ""),
+                    include_raw=include_raw,
                 )
                 for row in s_items:
                     if row["video_id"] not in seen:
@@ -520,6 +524,7 @@ class YouTubeClient:
                         default_channel_id=str(profile.get("uid") or ""),
                         default_handle=str(profile.get("unique_id") or ""),
                         default_avatar=str(profile.get("avatar") or ""),
+                        include_raw=include_raw,
                     )
                     s_added = 0
                     for row in s_more:
@@ -766,6 +771,7 @@ class YouTubeClient:
             max_items=max_items,
             max_pages=max_pages,
             include_shorts=include_shorts,
+            include_raw=True,
         )
         if raw_items and enrich_stats:
             await self.enrich_home_feed_items(raw_items, max_enrich=min(len(raw_items), max_enrich))

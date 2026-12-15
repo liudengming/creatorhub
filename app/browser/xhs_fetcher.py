@@ -1105,7 +1105,7 @@ async def fetch_xhs_self_profile(mgr: BrowserManager, identity: Identity,
 
 
 async def fetch_xhs_creator_profile(
-    mgr: BrowserManager, identity: Identity, timeout_ms: int = 15000,
+    mgr: BrowserManager, identity: Identity, timeout_ms: int = 15000, *, isolated_login: bool = False,
 ) -> Tuple[dict, str]:
     """在账号浏览器内打开创作者中心首页验证创作者登录态并提取资料，避免混用裸 HTTP。"""
     creator_data: dict = {}
@@ -1139,7 +1139,9 @@ async def fetch_xhs_creator_profile(
             pass
 
     try:
-        async with _visible_page_scope(mgr, identity, False) as page:
+        scope = (mgr.visible_page(identity, isolated_login=True, keep_context=True)
+                 if isolated_login else _visible_page_scope(mgr, identity, False))
+        async with scope as page:
             page.on("response", on_response)
             responses = _ResponseInbox(
                 page,
