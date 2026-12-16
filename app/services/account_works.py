@@ -7,6 +7,12 @@ from sqlalchemy import false, update
 from sqlmodel import Session, select
 
 from app.models import AccountWork
+from app.work_snapshots import (
+    channels_share_url,
+    read_work_snapshot,
+    serialize_work_snapshot,
+    set_channels_share_url,
+)
 
 
 _WORK_FIELDS = AccountWork.model_fields.keys() - {
@@ -39,6 +45,14 @@ class AccountWorkWriter:
             self.rows[item_id] = row
         for key, value in item.items():
             if key in _WORK_FIELDS and value is not None and (key != "raw_json" or value):
+                if key == "raw_json" and self.platform == "shipinhao" and not created:
+                    previous_link = channels_share_url(read_work_snapshot(row.raw_json))
+                    if previous_link:
+                        snapshot = read_work_snapshot(value)
+                        if not snapshot:
+                            continue
+                        set_channels_share_url(snapshot, channels_share_url(snapshot) or previous_link)
+                        value = serialize_work_snapshot(snapshot) or row.raw_json
                 setattr(row, key, value)
         row.fetched_at = self.fetched_at
         self.session.add(row)

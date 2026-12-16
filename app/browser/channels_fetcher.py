@@ -15,6 +15,9 @@ import logging
 import random
 import time
 from typing import Any, Dict, List, Optional, Set, Tuple
+from urllib.parse import urlsplit
+
+from app.work_snapshots import normalize_channels_share_url, set_channels_share_url
 
 _log = logging.getLogger("creatorhub.browser.channels")
 
@@ -38,6 +41,7 @@ POST_LIST_URLS = (POST_VIDEO_LIST_URL, POST_IMAGE_LIST_URL)
 
 AUTH_API = "mmfinderassistant-bin/auth/"
 POST_LIST_API = "mmfinderassistant-bin/post/post_list"
+SHORT_LINK_API = "mmfinderassistant-bin/post/get_object_short_link"
 STAT_API = "mmfinderassistant-bin/statistic/post_list"
 COMMENT_API = "mmfinderassistant-bin/comment/"
 FINDER_COMMENT_API = "pc_findergetcommentlist"
@@ -161,13 +165,25 @@ async def _fetch_post_list_page_in_frame(
     )
     payload[page_key] = int(current_page)
     payload[size_key] = int(page_size)
-    if "timestamp" in payload:
+    res = await _replay_post_in_frame(page, template, str(template["url"]), payload, timeout=20)
+    data = res.get("data")
+    if res.get("ok") and isinstance(data, dict):
+        err_code = _rf(data, "errCode", "err_code", default=0)
+        if err_code in (0, "0", None, ""):
+            return True, data
+    return False, data
+
+
+async def _replay_post_in_frame(
+    page, template: dict, url: str, payload: dict, *, timeout: float,
+) -> dict:
+    if "timestamp" in template["body"]:
         ts_ms = int(time.time() * 1000)
         payload["timestamp"] = (
-            str(ts_ms) if isinstance(payload["timestamp"], str) else ts_ms
+            str(ts_ms) if isinstance(template["body"]["timestamp"], str) else ts_ms
         )
     req_args = {
-        "url": str(template["url"]),
+        "url": url,
         "headers": template.get("headers") or {"content-type": "application/json;charset=UTF-8"},
         "bodyText": json.dumps(payload, ensure_ascii=False),
     }
@@ -177,32 +193,72 @@ async def _fetch_post_list_page_in_frame(
         candidate_frames.append(tpl_frame)
     if page.main_frame not in candidate_frames:
         candidate_frames.append(page.main_frame)
+    deadline = time.monotonic() + timeout
     for frame in candidate_frames:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
         try:
             res = await asyncio.wait_for(
                 frame.evaluate(
-                    """async ({ url, headers, bodyText }) => {
+                    """async ({ url, headers, bodyText, timeoutMs }) => {
                         const resp = await fetch(url, {
                             method: "POST",
                             headers,
                             body: bodyText,
                             credentials: "include",
+                            signal: AbortSignal.timeout(timeoutMs),
                         });
                         const data = await resp.json().catch(() => null);
                         return { ok: resp.ok, status: resp.status, data };
                     }""",
-                    req_args,
+                    {**req_args, "timeoutMs": max(1, int(remaining * 1000))},
                 ),
-                timeout=20.0,
+                timeout=remaining,
             )
-            if isinstance(res, dict) and res.get("ok") and isinstance(res.get("data"), dict):
-                err_code = _rf(res["data"], "errCode", "err_code", default=0)
-                if err_code in (0, "0", None, ""):
-                    return True, res["data"]
-            return False, (res.get("data") if isinstance(res, dict) else None)
+            return res if isinstance(res, dict) else {}
         except Exception:
             continue
-    return False, None
+    return {}
+
+
+async def _fill_channels_short_links(
+    page, template: dict, posts: list[dict], *, scene: int,
+) -> None:
+    """Bound enrichment time so a slow short-link endpoint cannot stall work sync."""
+    source = urlsplit(template["url"])
+    if source.scheme != "https" or source.netloc != "channels.weixin.qq.com":
+        return
+    if not source.path.endswith("/" + POST_LIST_API):
+        return
+    url = source._replace(path=source.path.removesuffix(POST_LIST_API) + SHORT_LINK_API).geturl()
+    deadline = time.monotonic() + 8
+    attempts = 0
+    for post in posts:
+        object_id = str(post.get("objectId") or "").strip()
+        nonce_id = str(post.get("objectNonce") or "").strip()
+        if not object_id or object_id == "0" or not nonce_id:
+            continue
+        remaining = deadline - time.monotonic()
+        if attempts >= 12 or remaining <= 0:
+            break
+        attempts += 1
+        # The web client uses the list's objectId as the exportId parameter.
+        response = await _replay_post_in_frame(
+            page, template, url,
+            {"exportId": object_id, "nonceId": nonce_id, "scene": scene},
+            timeout=min(4, remaining),
+        )
+        if response.get("status") in {401, 403, 407, 429}:
+            break
+        data = response.get("data")
+        if not response.get("ok") or not isinstance(data, dict):
+            continue
+        if _rf(data, "errCode", "err_code", default=0) not in (0, "0", None, ""):
+            continue
+        link = normalize_channels_share_url(_dig_data(data).get("shortUrl"))
+        if link:
+            set_channels_share_url(post, link)
 
 
 async def _click_next_page_in_frames(page) -> bool:
@@ -630,6 +686,8 @@ async def fetch_channels_works(
     settle_ms: int = 1800,
     block_media: bool = False,
     max_pages: int = 0,
+    *,
+    short_link_known_ids: Set[str] | None = None,
 ) -> Tuple[List[dict], Optional[dict], str]:
     """依次打开视频号助手的视频/图文管理页，拦截并分页拉取 post/post_list 全量作品。"""
     page_budget = max_pages if max_pages > 0 else max(1, int(max_scrolls or 8))
@@ -893,6 +951,19 @@ async def fetch_channels_works(
                                 stagnant = 0
                     if current_route["responses"] > 0:
                         routes_responded += 1
+                    if short_link_known_ids is not None and current_route["template"]:
+                        try:
+                            await _fill_channels_short_links(
+                                page,
+                                current_route["template"],
+                                [
+                                    post for oid, post in collected.items()
+                                    if oid in current_route["ids"] and oid not in short_link_known_ids
+                                ],
+                                scene=10 if list_url == POST_IMAGE_LIST_URL else 40,
+                            )
+                        except Exception:
+                            _log.debug("视频号作品短链补齐失败", exc_info=True)
                     final_url = str(getattr(page, "url", "") or "")
                 except Exception as e:
                     navigation_errors.append(f"{list_url}: {e!r}")

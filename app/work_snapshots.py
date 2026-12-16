@@ -3,6 +3,50 @@
 import json
 from collections.abc import Mapping
 from typing import Any
+from urllib.parse import urlsplit
+
+
+def channels_share_url(work: Mapping[str, Any]) -> str:
+    link = normalize_channels_share_url(work.get("share_url"))
+    if link:
+        return link
+    # Read snapshots written before share_url moved to the top level.
+    metadata = work.get("_creatorhub")
+    if not isinstance(metadata, Mapping):
+        return ""
+    return normalize_channels_share_url(metadata.get("share_url"))
+
+
+def normalize_channels_share_url(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    value = value.strip()
+    try:
+        url = urlsplit(value)
+    except ValueError:
+        return ""
+    if url.scheme == "https" and url.netloc in {"weixin.qq.com", "channels.weixin.qq.com"} and url.path:
+        return value
+    return ""
+
+
+def read_work_snapshot(snapshot: str) -> dict:
+    try:
+        work = json.loads(snapshot)
+    except (ValueError, TypeError, RecursionError):
+        return {}
+    return work if isinstance(work, dict) else {}
+
+
+def set_channels_share_url(work: dict, link: str) -> None:
+    work["share_url"] = link
+    metadata = work.get("_creatorhub")
+    if isinstance(metadata, dict) and "share_url" in metadata:
+        remaining = {key: value for key, value in metadata.items() if key != "share_url"}
+        if remaining:
+            work["_creatorhub"] = remaining
+        else:
+            work.pop("_creatorhub")
 
 
 def serialize_work_snapshot(work: Mapping[str, Any]) -> str:

@@ -1786,8 +1786,9 @@ class HealthProbeMixin:
                         items, err = await fetch_account_works(
                             self.browser, identity, platform, uid,
                             block_media=bool(self.cfg.engine.block_media_resources),
-                            author_stats_out=tk_author_stats if platform == "tiktok" else None)
-                    if err:
+                            author_stats_out=tk_author_stats if platform == "tiktok" else None,
+                            xhs_account_works_source=self.cfg.engine.xhs_account_works_source)
+                    if err and not (platform == "xhs" and err == "empty_confirmed"):
                         self.risk.record_failure(aid, OperationKind.READ_HEAVY, err)
                     else:
                         self.risk.record_success(aid, OperationKind.READ_HEAVY)

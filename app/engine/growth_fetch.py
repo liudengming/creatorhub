@@ -144,9 +144,6 @@ def _sample_from_account_work_dict(
     raw_play = work.get("play_count")
     if not play_reliable:
         raw_play = None
-    elif platform == "xhs" and (raw_play is None or raw_play == 0):
-        # 小红书网页端无播放量，避免把 0 误记为真实 0 播
-        raw_play = None
     elif platform in {"instagram", "facebook"} and work.get("media_type") == "images" and not raw_play:
         raw_play = None
 
@@ -606,6 +603,8 @@ async def _enrich_growth_samples(
         return scoped
 
     if platform == "xhs" and scope_kind == "account" and engine.browser is not None and identity is not None:
+        if engine.cfg.engine.xhs_account_works_source == "creator":
+            return scoped
         try:
             creator_notes, err = await fetch_creator_published(
                 engine.browser, identity, settle_ms=2400, block_media=block_media
@@ -625,7 +624,7 @@ async def _enrich_growth_samples(
                     # 提取创作者中心提供的阅读/观看数与审核状态
                     view_raw = _first_non_null(
                         cn, "viewCount", "view_count", "readCount", "read_count",
-                        "views", "playCount", "play_count", "impression",
+                        "views", "playCount", "play_count",
                     )
                     if view_raw is None and isinstance(cn.get("stat"), dict):
                         view_raw = _first_non_null(cn["stat"], "viewCount", "view_count", "readCount", "views")
@@ -860,7 +859,8 @@ async def _fetch_growth_samples_core(
             if engine.browser is None or identity is None:
                 return [], "", "浏览器未就绪，无法同步该平台本账号作品"
             works, err = await fetch_account_works(
-                engine.browser, identity, platform, uid, max_scrolls=max_pages, block_media=block_media
+                engine.browser, identity, platform, uid, max_scrolls=max_pages, block_media=block_media,
+                xhs_account_works_source=engine.cfg.engine.xhs_account_works_source,
             )
             source = "browser"
 
@@ -875,6 +875,8 @@ async def _fetch_growth_samples_core(
             )
             if s is not None
         ]
+        if platform == "xhs" and samples and err:
+            return samples, source, err
         return samples, source, ("" if samples else (err or "empty"))
 
     # ══════════════════════════════════════════════════════════════

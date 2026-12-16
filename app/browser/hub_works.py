@@ -2,18 +2,23 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import List, Optional, Set, Tuple
 
 _log = logging.getLogger("creatorhub.browser.hub")
 
-from app.work_snapshots import serialize_work_snapshot
+from sqlmodel import select
+
+from app.db import get_session
+from app.models import AccountWork
+from app.work_snapshots import channels_share_url, read_work_snapshot, serialize_work_snapshot
 from app.browser.channels_fetcher import fetch_channels_works
 from app.browser.fetcher import fetch_videos
 from app.browser.hub_common import _bili_cookie_str, _facebook_cookie_str, _first, _ig_cookie_str, _num, _rednote_cookie_str, _self_profile_link, _twitter_cookie_str, _youtube_cookie_str
 from app.browser.ks_fetcher import fetch_ks_self_profile, fetch_ks_videos
 from app.browser.manager import BrowserManager
 from app.browser.rednote_fetcher import fetch_rednote_notes
-from app.browser.xhs_fetcher import fetch_xhs_notes
+from app.browser.xhs_fetcher import fetch_xhs_creator_account_works, fetch_xhs_notes
 from app.platforms.kuaishou import parse_self_user as parse_ks_self_user
 
 
@@ -244,20 +249,95 @@ def _norm_youtube_work(it: dict) -> Optional[dict]:
     return parse_youtube_creator_work(it)
 
 
+async def _fetch_xhs_profile_account_works(mgr, identity, uid, max_scrolls):
+    open_url, self_uid = await _self_profile_link(mgr, identity, "xhs")
+    uid = uid or self_uid
+    if not uid and not open_url:
+        return [], "missing_uid:账号缺自身 uid,请先点账号「刷新资料」再同步作品"
+    items, _author, error = await fetch_xhs_notes(
+        mgr, identity, uid, set(), xsec_token="", max_scrolls=max_scrolls,
+        open_url=open_url, ssr_fallback=True,
+    )
+    return items, error
+
+
+async def _fetch_xhs_creator_works(mgr, identity, _uid, max_scrolls):
+    return await fetch_xhs_creator_account_works(mgr, identity, max_pages=max_scrolls)
+
+
+def _norm_xhs_creator_work(item: dict) -> Optional[dict]:
+    note_id = str(_first(item, "noteId", "note_id", "id", default="")).strip()
+    if not note_id:
+        return None
+    stats = item.get("stat")
+    if not isinstance(stats, dict):
+        stats = {}
+
+    def metric(*keys):
+        value = _first(item, *keys, default=_first(stats, *keys, default=None))
+        if isinstance(value, bool) or not re.fullmatch(r"\d+(?:\.\d+)?[万亿]?\+?", str(value).replace(",", "").strip()):
+            return None
+        return _num(value)
+
+    cover = _first(item, "cover", "coverUrl", "cover_url", default=None)
+    if isinstance(cover, dict):
+        cover = _first(cover, "url", "url_default", "urlDefault", default=None)
+    if not cover:
+        images = item.get("images_list") or item.get("imageList") or item.get("images") or item.get("image_list")
+        if isinstance(images, list) and images:
+            first = images[0]
+            cover = _first(first, "url", "url_default", "urlDefault", default=None) if isinstance(first, dict) else first
+    published = metric("publishTime", "publish_time", "postTime", "time", "createTime", "create_time")
+    media = str(_first(item, "type", "noteType", "note_type", default="")).lower()
+    return {
+        "item_id": note_id,
+        "raw_json": serialize_work_snapshot(item),
+        "desc": _first(item, "display_title", "displayTitle", "title", "desc", default=None),
+        "media_type": {"video": "video", "normal": "images", "image": "images", "images": "images"}.get(media),
+        "cover_url": cover if isinstance(cover, str) else None,
+        "create_time": published // 1000 if published and published > 1e12 else published,
+        "like_count": metric("likes", "likeCount", "liked_count"),
+        "comment_count": metric("comments_count", "commentCount", "comment_count"),
+        "collect_count": metric("collected_count", "collectCount", "collect_count"),
+        "share_count": metric("shared_count", "shareCount", "share_count"),
+        "play_count": metric("playCount", "play_count", "viewCount", "view_count"),
+        "status": _first(item, "status_desc", "statusDesc", "permission_msg", "auditStatusDesc", default=None),
+        "xsec_token": _first(item, "xsec_token", "xsecToken", default=None),
+    }
+
+
+# Each source owns its browser workflow and response adapter. The callers
+# share the same normalized work contract, risk guard, and database writer.
+_XHS_ACCOUNT_WORK_SOURCES = {
+    "profile": (_fetch_xhs_profile_account_works, _norm_xhs_work),
+    "creator": (_fetch_xhs_creator_works, _norm_xhs_creator_work),
+}
+
+
 async def fetch_account_works(mgr: BrowserManager, identity, platform: str, uid: str,
                               max_scrolls: int = 14, *,
                               block_media: bool = False,
-                              author_stats_out: dict | None = None) -> Tuple[List[dict], str]:
+                              author_stats_out: dict | None = None,
+                              xhs_account_works_source: str = "profile") -> Tuple[List[dict], str]:
     """抓取登录账号自己发布的作品(复用各平台已有的主页拦截抓取)。
     返回 (归一后的作品 dict 列表, error)。需要账号已知自身 uid/sec_uid。
     入参用 identity/platform/uid 原语(由调用方在 session 活跃时取出),避免 ORM 实例失效。"""
     uid = (uid or "").strip()
     open_url = ""
     if platform == "xhs":
-        # 小红书:站内「我」入口拿真实主页链接(带 xsec_token);失败再退回 uid 直开
-        open_url, self_uid = await _self_profile_link(mgr, identity, "xhs")
-        uid = uid or self_uid
-    elif platform == "kuaishou" and (not uid or uid.isdigit()):
+        fetch, normalize = _XHS_ACCOUNT_WORK_SOURCES.get(
+            xhs_account_works_source, _XHS_ACCOUNT_WORK_SOURCES["profile"])
+        try:
+            items, error = await fetch(mgr, identity, uid, max_scrolls)
+            works = [work for work in (normalize(item) for item in items) if work]
+            if xhs_account_works_source == "creator" and works and error:
+                _log.warning("小红书创作者作品同步仅取得部分结果 account=%s count=%d err=%s",
+                             identity.account_id, len(works), error)
+                return works, error
+            return works, "" if works else error
+        except Exception as exc:
+            return [], f"抓取作品异常: {exc!r}"
+    if platform == "kuaishou" and (not uid or uid.isdigit()):
         # 快手:header 抓链接不稳(实测 href='');/profile 只认真实 3x id(纯数字 userId 会 404)。
         # 改用可靠法 —— cookie 数字 userId 反查本人 3x id(与「刷新资料」同一套 fetch_ks_self_profile)
         try:
@@ -276,6 +356,22 @@ async def fetch_account_works(mgr: BrowserManager, identity, platform: str, uid:
     known: Set[str] = set()
     try:
         if platform == "shipinhao":
+            linked_ids: Set[str] | None = None
+            if identity.account_id is not None:
+                try:
+                    with get_session() as session:
+                        snapshots = session.exec(select(AccountWork.item_id, AccountWork.raw_json).where(
+                            AccountWork.account_id == identity.account_id,
+                            AccountWork.platform == "shipinhao",
+                        ))
+                        linked_ids = {
+                            item_id for item_id, raw_json in snapshots
+                            if channels_share_url(read_work_snapshot(raw_json))
+                        }
+                except Exception:
+                    linked_ids = None
+                    _log.warning("读取视频号历史短链失败，本轮仅同步作品 account=%s",
+                                 identity.account_id, exc_info=True)
             items, _author, err = await fetch_channels_works(
                 mgr,
                 identity,
@@ -283,6 +379,7 @@ async def fetch_account_works(mgr: BrowserManager, identity, platform: str, uid:
                 max_scrolls=max_scrolls,
                 block_media=block_media,
                 max_pages=max(120, max_scrolls * 8),
+                short_link_known_ids=linked_ids,
             )
             norm = _norm_channels_work
         elif platform == "rednote":
@@ -534,13 +631,6 @@ async def fetch_account_works(mgr: BrowserManager, identity, platform: str, uid:
                     author_stats_out.clear()
                     author_stats_out.update(astats)
             norm = _norm_tiktok_work
-        elif platform == "xhs":
-            items, _author, err = await fetch_xhs_notes(mgr, identity, uid, known,
-                                                        xsec_token="",
-                                                        max_scrolls=max_scrolls,
-                                                        open_url=open_url,
-                                                        ssr_fallback=True)
-            norm = _norm_xhs_work
         elif platform == "kuaishou":
             items, _author, err = await fetch_ks_videos(mgr, identity, uid, known,
                                                         max_scrolls=max_scrolls,

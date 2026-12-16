@@ -24,6 +24,13 @@ from .identity import Identity
 from .manager import BrowserManager
 
 USER_POSTED_API = "/api/sns/web/v1/user_posted"
+_CREATOR_POSTED_APIS = frozenset({
+    "/api/galaxy/v2/creator/note/user/posted",
+    "/api/galaxy/creator/note/user/posted",
+})
+_CREATOR_NOTE_MANAGER = "https://creator.xiaohongshu.com/new/note-manager"
+_CREATOR_NOTE_LIST_KEYS = ("notes", "note_infos", "noteList", "list", "items", "noteInfos")
+_CREATOR_SESSION_REQUIRED = "creator_session_required:请在账号矩阵补登小红书创作者中心"
 OTHERINFO_API = "/api/sns/web/v1/user/otherinfo"
 # 网页端 2026 版已切到 v2；保留 v1 匹配以兼容旧内核/灰度页面。
 SEARCH_API = "/api/sns/web/v2/search/notes"
@@ -1183,6 +1190,83 @@ _XHS_STATE_USER = """
 """
 
 
+def _is_creator_posted_response(response) -> bool:
+    url = urllib.parse.urlsplit(response.url)
+    if (url.scheme, url.hostname) != ("https", "creator.xiaohongshu.com"):
+        return False
+    tab = urllib.parse.parse_qs(url.query).get("tab", ["0"])
+    return url.path in _CREATOR_POSTED_APIS and tab == ["0"]
+
+
+async def fetch_xhs_creator_account_works(
+    mgr: BrowserManager, identity: Identity, *, max_pages: int,
+) -> Tuple[List[dict], str]:
+    """Read the list issued by note management using the account's browser session."""
+    collected: Dict[str, dict] = {}
+    page_limit = max(1, min(30, int(max_pages)))
+    has_more = None
+    requested_next_page = False
+    try:
+        async with _visible_page_scope(mgr, identity, False) as page:
+            inbox = _ResponseInbox(page, _is_creator_posted_response)
+            await page.goto(_CREATOR_NOTE_MANAGER, wait_until="domcontentloaded", timeout=40000)
+            for index in range(page_limit):
+                if "login" in page.url or "passport" in page.url:
+                    return list(collected.values()), _CREATOR_SESSION_REQUIRED
+                response = await inbox.wait(10000 if index == 0 else 5000)
+                if response is None:
+                    error = await _xhs_page_failure(page)
+                    if error.startswith("logged_out:"):
+                        error = _CREATOR_SESSION_REQUIRED
+                    if error or not collected:
+                        return list(collected.values()), error or "创作平台未返回已发布作品列表"
+                    if requested_next_page or has_more in (True, 1, "1", "true"):
+                        return list(collected.values()), "创作平台未返回后续作品分页"
+                    break
+                if response.status == 401:
+                    return list(collected.values()), _CREATOR_SESSION_REQUIRED
+                if response.status != 200:
+                    return list(collected.values()), f"创作平台作品接口返回 HTTP {response.status}"
+                payload = await response.json()
+                data = payload.get("data") if isinstance(payload, dict) else None
+                code = payload.get("code") if isinstance(payload, dict) else None
+                if not isinstance(data, dict) or payload.get("success") is False or code not in (None, 0, "0"):
+                    return list(collected.values()), f"创作平台作品接口返回异常（code={code}）"
+                notes = next((data[key] for key in _CREATOR_NOTE_LIST_KEYS
+                              if isinstance(data.get(key), list)), None)
+                if notes is None:
+                    return list(collected.values()), "创作平台作品列表结构无法识别"
+                if not notes:
+                    return list(collected.values()), "" if collected else "empty_confirmed"
+
+                before = len(collected)
+                for note in notes:
+                    if isinstance(note, dict):
+                        note_id = str(note.get("noteId") or note.get("note_id") or note.get("id") or "").strip()
+                        if note_id:
+                            collected[note_id] = note
+                if not collected:
+                    return [], "创作平台作品缺少可识别的笔记 ID"
+                has_more = data.get("hasMore", data.get("has_more"))
+                if has_more in (False, 0, "0", "false") or data.get("page") in (-1, "-1"):
+                    break
+                if len(collected) == before:
+                    return list(collected.values()), "创作平台分页未返回新的作品"
+                if index + 1 >= page_limit:
+                    return list(collected.values()), f"已达到单次采集上限（{page_limit} 页），后续作品未同步"
+                requested_next_page = await human_click_first(page, [
+                    'button:has-text("下一页"):enabled',
+                    'button[aria-label="下一页"]:enabled',
+                    '.btn-next:not([disabled]):not([aria-disabled="true"])',
+                    '[title="下一页"]:not([disabled]):not([aria-disabled="true"])',
+                ], timeout=1200)
+                if not requested_next_page:
+                    await mgr.xhs_interaction.scroll_step(page)
+    except Exception as exc:
+        return list(collected.values()), f"获取创作平台作品失败: {type(exc).__name__}"
+    return list(collected.values()), ""
+
+
 async def fetch_creator_published(mgr: BrowserManager, identity: Identity,
                                   settle_ms: int = 2500, block_media: bool = True
                                   ) -> Tuple[List[dict], str]:
@@ -1203,7 +1287,7 @@ async def fetch_creator_published(mgr: BrowserManager, identity: Identity,
         d = data.get("data") if isinstance(data, dict) else None
         if not isinstance(d, dict):
             return
-        for key in ("notes", "note_infos", "noteList", "list", "items", "noteInfos"):
+        for key in _CREATOR_NOTE_LIST_KEYS:
             arr = d.get(key)
             if isinstance(arr, list) and arr and isinstance(arr[0], dict):
                 it = arr[0]
@@ -1224,7 +1308,7 @@ async def fetch_creator_published(mgr: BrowserManager, identity: Identity,
                     "creator.xiaohongshu.com" in r.url
                     and "/api/" in r.url and r.status == 200))
             for url in (
-                    "https://creator.xiaohongshu.com/new/note-manager",
+                    _CREATOR_NOTE_MANAGER,
                     "https://creator.xiaohongshu.com/publish/publish?source=official"):
                 await page.goto(
                     url, wait_until="domcontentloaded", timeout=40000)

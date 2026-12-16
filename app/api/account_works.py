@@ -341,6 +341,7 @@ async def sync_account_works(account_id: int, async_mode: bool = False):
             uid,
             block_media=bool(getattr(app_runtime.cfg.engine, "block_media_resources", False)),
             author_stats_out=tk_author_stats if platform == "tiktok" else None,
+            xhs_account_works_source=app_runtime.cfg.engine.xhs_account_works_source,
         )
 
     async def _execute_sync() -> dict:
@@ -436,10 +437,13 @@ async def sync_account_works(account_id: int, async_mode: bool = False):
             platform=platform,
             proxy=(bili_proxy or ig_proxy or fb_proxy or yt_proxy or (acc.proxy if acc else "") or ""),
         )
-        return {"ok": True, "fetched": len(items), "added": added,
-                "source": source,
-                "configured_mode": (transport["configured_mode"]
-                                    if transport else effective_mode)}
+        result = {"ok": True, "fetched": len(items), "added": added,
+                  "source": source,
+                  "configured_mode": (transport["configured_mode"]
+                                      if transport else effective_mode)}
+        if platform == "xhs" and err:
+            result.update(partial=True, warning=err)
+        return result
 
     if not async_mode:
         return await _execute_sync()
@@ -472,7 +476,10 @@ async def sync_account_works(account_id: int, async_mode: bool = False):
                 phase = "deferred"
                 err_msg = reason[:400]
             else:
-                label = f"同步完成 · 抓到 {res.get('fetched', 0)} 条，新增 {res.get('added', 0)} 条"
+                summary = "部分同步" if res.get("partial") else "同步完成"
+                label = f"{summary} · 抓到 {res.get('fetched', 0)} 条，新增 {res.get('added', 0)} 条"
+                if res.get("warning"):
+                    label += f" · {res['warning']}"
                 st = "completed"
                 phase = "done"
                 err_msg = ""

@@ -14400,6 +14400,14 @@
                     </select>
                   </div>
                   <div class="form-field">
+                    <label for="engine-xhs_account_works_source">本账号作品同步来源</label>
+                    <select id="engine-xhs_account_works_source" name="xhs_account_works_source" disabled>
+                      <option value="profile">个人主页（默认）</option>
+                      <option value="creator">创作者中心</option>
+                    </select>
+                    <p class="field-help">适用于国内小红书的手动与定时作品同步。选择创作者中心后，需要该账号的创作者登录态。</p>
+                  </div>
+                  <div class="form-field">
                     <label for="engine-xhs_publish_mode">笔记发布方式</label>
                     <select id="engine-xhs_publish_mode" name="xhs_publish_mode" disabled title="仅影响发布；原生环境账号始终使用浏览器发布">
                       <option value="browser">浏览器发布（推荐）</option>

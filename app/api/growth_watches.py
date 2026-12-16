@@ -1585,7 +1585,10 @@ def _enqueue_growth_watch_scan_bg(
                 st = "failed"
             else:
                 alert_note = f"，命中 {alerts} 条预警" if alerts else ""
-                phase_label = f"完成 · 已记录 {saved} 条作品快照{alert_note}"
+                summary = "部分采集" if res.get("partial") else "完成"
+                phase_label = f"{summary} · 已记录 {saved} 条作品快照{alert_note}"
+                if res.get("warning"):
+                    phase_label += f" · {res['warning']}"
                 st = "completed"
             progress_hub.upsert(
                 task_key,

@@ -606,6 +606,7 @@ def evaluate_and_persist_samples(
     *,
     now: datetime | None = None,
     source: str = "",
+    partial_warning: str = "",
 ) -> dict[str, Any]:
     """落库有效快照、计算真实间隔增量/增速并评估预警规则。
 
@@ -1086,10 +1087,12 @@ def evaluate_and_persist_samples(
                 })
 
         # 将已移出当前范围的历史作品标记为非活跃（仍保留全部历史曲线与快照）
-        for iid, tracked in existing_tracked.items():
-            if iid not in seen_ids and tracked.active_in_scope:
-                tracked.active_in_scope = False
-                s.add(tracked)
+        if not partial_warning:
+            for iid, tracked in existing_tracked.items():
+                if iid not in seen_ids and tracked.active_in_scope:
+                    tracked.active_in_scope = False
+                    s.add(tracked)
+        tracked_count = sum(1 for tracked in existing_tracked.values() if tracked.active_in_scope)
 
         # 二期联动：本账号增长采集顺带刷新 AccountWork 与当日 AccountStatSnapshot，避免与作品健康重复抓取
         if own_work_sync_rows and watch.account_id:
@@ -1136,13 +1139,16 @@ def evaluate_and_persist_samples(
             snap_day.total_play = sum(int(w.play_count or 0) for w in existing_aw.values())
             s.add(snap_day)
 
-        watch.tracked_work_count = len(seen_ids)
+        watch.tracked_work_count = tracked_count
         watch.snapshot_count = int(watch.snapshot_count or 0) + saved_count
         watch.alert_count = int(watch.alert_count or 0) + len(triggered_alerts)
         watch.last_scan_at = now
-        watch.last_success_at = now
-        watch.last_error = ""
-        watch.consecutive_failures = 0
+        if partial_warning:
+            watch.last_error = f"部分同步：{partial_warning}"[:400]
+        else:
+            watch.last_success_at = now
+            watch.last_error = ""
+            watch.consecutive_failures = 0
         watch.updated_at = now
         s.add(watch)
         s.commit()
@@ -1167,7 +1173,7 @@ def evaluate_and_persist_samples(
     return {
         "ok": True,
         "saved": saved_count,
-        "tracked": len(seen_ids),
+        "tracked": tracked_count,
         "baseline_items": baseline_items,
         "alerts": triggered_alerts,
         "watch_snapshot": watch_snapshot,

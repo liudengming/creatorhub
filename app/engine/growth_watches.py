@@ -173,7 +173,7 @@ class GrowthWatchMixin:
             proxy=acc_proxy,
         )
 
-        eval_res = evaluate_and_persist_samples(watch_id, samples, source=source)
+        eval_res = evaluate_and_persist_samples(watch_id, samples, source=source, partial_warning=error or "")
         alerts = eval_res.get("alerts") or []
         watch_snap = eval_res.get("watch_snapshot") or {}
 
@@ -236,7 +236,7 @@ class GrowthWatchMixin:
                     log.warning("作品增长预警推送异常(watch=%s): %s", watch_id, exc)
                     update_alert_log_delivery(log_ids, sent=False, detail=f"推送异常: {exc}")
 
-        return {
+        result = {
             "ok": True,
             "saved": int(eval_res.get("saved") or 0),
             "tracked": int(eval_res.get("tracked") or 0),
@@ -245,3 +245,6 @@ class GrowthWatchMixin:
             "notifications_sent": sent_notifications,
             "source": source,
         }
+        if error:
+            result.update(partial=True, warning=error)
+        return result

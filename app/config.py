@@ -74,6 +74,7 @@ class EngineConfig:
     xhs_cdp_idle_seconds: int | None = None
     # 小红书读取通道: hybrid=常驻签名直连优先、失败或软降级空列表时自动回退浏览器(默认推荐); api=仅直连; browser=仅页面
     xhs_read_mode: str = "hybrid"            # hybrid | api | browser
+    xhs_account_works_source: str = "profile"  # profile | creator
     xhs_publish_role_force_browser: bool = True  # 小红书发布主号(account_role=publish)强制走浏览器读取/体检，不混用裸 HTTP 直连
     # 海外小红书(Rednote)读取通道: hybrid=XYS/XYW+b1 直连优先、普通兼容失败回退页面(默认推荐); api=仅直连; browser=仅页面
     rednote_read_mode: str = "hybrid"        # hybrid | api | browser
@@ -295,6 +296,9 @@ def load_config(path: str | None = None) -> Config:
             channels_read_mode
             if channels_read_mode in {"auto", "protocol", "browser"}
             else "auto")
+        xhs_works_source = str(cfg.engine.xhs_account_works_source or "").strip().lower()
+        cfg.engine.xhs_account_works_source = (
+            xhs_works_source if xhs_works_source in {"profile", "creator"} else "profile")
         proxy_port = int(cfg.engine.channels_proxy_port or 2023)
         cfg.engine.channels_proxy_port = proxy_port if 1024 <= proxy_port <= 65535 else 2023
         for name, default in (

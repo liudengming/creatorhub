@@ -1172,6 +1172,8 @@ export function WorkGrowthMonitor({ ctx }) {
             matrixToast(`采集未完成：${t.error || res?.error || "未知错误"}（未写入脏数据）`, "err", 5200);
           } else if (t.status === "skipped" || res?.skipped) {
             matrixToast(`采集已延后：${res?.reason || res?.skipped || t.error || "风控暂缓"}`, "info", 5000);
+          } else if (res?.partial) {
+            matrixToast(`部分采集：已记录 ${res.saved ?? 0} 条作品快照。 ${res.warning}`, "info", 7000);
           } else if (res) {
             const alertNote = res.alerts_triggered ? `，命中 ${res.alerts_triggered} 条预警` : "";
             matrixToast(`采集完成：已记录 ${res.saved ?? 0} 条作品快照${alertNote}`, "ok", 4500);
@@ -1443,6 +1445,8 @@ export function WorkGrowthMonitor({ ctx }) {
         matrixToast(`采集已延后：${res.reason || res.skipped}`, "info");
       } else if (!res?.ok) {
         matrixToast(`采集未完成：${res?.error || "未知错误"}（未写入脏数据）`, "err");
+      } else if (res.partial) {
+        matrixToast(`部分采集：已记录 ${res.saved ?? 0} 条作品快照。 ${res.warning}`, "info", 7000);
       } else {
         const alertNote = res.alerts_triggered ? `，命中 ${res.alerts_triggered} 条预警` : "";
         matrixToast(`采集完成：已记录 ${res.saved} 条作品快照${alertNote}`, "ok");

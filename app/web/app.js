@@ -7879,13 +7879,22 @@ window.addEventListener("creatorhub:progress:update", e => {
     toast(`同步暂缓:${r?.reason || task.error || "操作间隔尚未结束"}`, "info", 5000);
     return;
   } else if (r) {
-    toast(`同步完成:抓到 ${Number(r.fetched) || 0} 条,新增 ${Number(r.added) || 0}${transportSourceSuffix(r.source)}`, "ok");
+    showWorksSyncResult(r);
   }
   refreshMyWorks();
   refreshHubSummary();
   if (typeof refreshAccounts === "function") refreshAccounts({ quiet: true });
   window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
 });
+function showWorksSyncResult(result) {
+  const counts = `已保存 ${Number(result.fetched) || 0} 条，新增 ${Number(result.added) || 0} 条`;
+  if (result.partial) {
+    toast(`部分同步：${counts}。 ${result.warning || "本轮未取得完整作品列表"}`, "info", 7000);
+    return;
+  }
+  toast(`同步完成：${counts}${transportSourceSuffix(result.source)}`, "ok");
+}
+
 async function syncMyWorks() {
   if (!HUB_ACC) { toast("请先选择账号", "err"); return; }
   const restore = btnLoading(evtBtn(), "提交中");
@@ -7897,7 +7906,7 @@ async function syncMyWorks() {
       return;
     }
     if (r.skipped) { toast(`同步暂缓:${r.reason || "操作间隔尚未结束"}`, "info", 5000); return; }
-    toast(`同步完成:抓到 ${Number(r.fetched) || 0} 条,新增 ${Number(r.added) || 0}${transportSourceSuffix(r.source)}`, "ok");
+    showWorksSyncResult(r);
     refreshMyWorks();
     refreshHubSummary();
     if (typeof refreshAccounts === "function") refreshAccounts({ quiet: true });

@@ -132,14 +132,17 @@ export function HubMatrixDashboard({ ctx }) {
     if (!valid.length || syncingAll) return;
     setSyncingAll(true);
     let ok = 0;
+    let partial = 0;
     for (const acc of valid.slice(0, 15)) {
       try {
         const r = await matrixApi(`/api/accounts/${acc.id}/works/sync`, { method: "POST" });
-        if (!r.skipped) ok++;
+        if (r.partial) partial++;
+        else if (!r.skipped) ok++;
       } catch (_) {}
     }
     setSyncingAll(false);
-    matrixToast(`已完成 ${ok} 个账号作品同步刷新`, "ok");
+    matrixToast(`已完成 ${ok} 个账号作品同步${partial ? `，${partial} 个账号仅同步了部分作品` : ""}`,
+      partial ? "info" : "ok");
     loadData();
   };
 
