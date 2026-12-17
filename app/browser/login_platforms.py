@@ -14,6 +14,7 @@ from app.browser.human_interaction import (
     human_wait,
 )
 from app.browser.identity import Identity
+from app.browser.ks_fetcher import _detect_ks_creator_login_prompt, _detect_ks_login_prompt
 from app.browser.login_common import (
     _LOGIN_COOKIES,
     _focus,
@@ -104,30 +105,36 @@ async def interactive_login(mgr: BrowserManager, identity: Identity,
                             timeout_seconds: int = 180,
                             start_url: str = "https://www.douyin.com/",
                             force_reauth: bool = False,
+                            on_page_ready=None,
                             ) -> Tuple[bool, str, str]:
     """返回 (是否成功, storage_state_json, nickname)。
     在账号专属持久 profile(独立 UA/视口/时区/代理/指纹)里有头扫码,
     登录态直接落盘到该 profile;同时返回 storage_state 供库内展示/兜底。
     start_url 用 creator.douyin.com 即为创作中心登录(其登录态因 .douyin.com 共享 Cookie,
     同样可用于 www 公开抓取)。"""
-    ctx = await mgr.open_headed(identity)
-    if force_reauth:
-        # “重新登录”必须从干净的认证态开始。持久 profile 和数据库快照里可能
-        # 仍保存着已被服务端撤销的 sessionid；若不先清掉，下面仅按 Cookie 名
-        # 轮询会在窗口刚打开时把旧 Cookie 误判为扫码成功。
-        await ctx.clear_cookies()
-    await _open_first_environment_check(mgr, identity, ctx)
-    page = await _acquire_login_page(mgr, identity, ctx)
-    await _focus(page)
+    ctx = await (mgr.open_headed(identity, foreground=False) if on_page_ready else mgr.open_headed(identity))
     logged = False
     nickname = ""
     state_json = ""
 
     try:
-        nav_state = await _goto_login_page(page, start_url, identity=identity)
+        if force_reauth:
+            # 避免旧 Cookie 在窗口刚打开时被误判为扫码成功。
+            await ctx.clear_cookies()
+        if on_page_ready is None:
+            await _open_first_environment_check(mgr, identity, ctx)
+        page = await _acquire_login_page(mgr, identity, ctx)
+        if on_page_ready:
+            on_page_ready(page)
+        else:
+            await _focus(page)
+        nav_state = await _goto_login_page(
+            page, start_url, identity=identity, focus=on_page_ready is None,
+        )
         if nav_state == "closed":
             return False, "", ""
-        await _focus(page)
+        if on_page_ready is None:
+            await _focus(page)
         # 尝试自动弹出登录框(失败也没关系,用户可自行点“登录”)
         await human_click_first(
             page,
@@ -141,11 +148,20 @@ async def interactive_login(mgr: BrowserManager, identity: Identity,
             if page.is_closed():
                 break
             try:
-                cookies = await ctx.cookies()
+                cookies = await ctx.cookies(start_url) if on_page_ready else await ctx.cookies()
             except Exception:
                 break
             names = {c["name"] for c in cookies if c.get("value")}
             if names & _LOGIN_COOKIES:
+                if on_page_ready and (
+                    urlparse(page.url).hostname != urlparse(start_url).hostname
+                    or await _page_has_auth_form_or_loading(
+                        page, ('input[type="tel"]', 'input[type="password"]',
+                               'input[autocomplete="one-time-code"]'))
+                ):
+                    await asyncio.sleep(0.5)
+                    waited += 0.5
+                    continue
                 # Cookie 写入后再确认页面已离开登录态。扫码弹窗尚在时继续等，
                 # 避免平台刚轮换游客/旧 Cookie 就提前结束登录流程。
                 login_visible = await douyin_login_prompt_visible(page)
@@ -170,12 +186,14 @@ async def interactive_login(mgr: BrowserManager, identity: Identity,
 
 async def interactive_creator_login(mgr: BrowserManager, identity: Identity,
                                     timeout_seconds: int = 180,
-                                    force_reauth: bool = False):
+                                    force_reauth: bool = False,
+                                    on_page_ready=None):
     """创作中心登录。返回 (ok, storage_state_json, nickname)。"""
     return await interactive_login(
         mgr, identity, timeout_seconds,
         start_url="https://creator.douyin.com/",
         force_reauth=force_reauth,
+        on_page_ready=on_page_ready,
     )
 
 
@@ -353,26 +371,48 @@ async def _click_ks_login_button(page, selectors, wait_seconds: float = 3.0) -> 
         await asyncio.sleep(0.3)
 
 
+async def _prepare_ks_login_page(mgr, identity, ctx, force_reauth, on_page_ready):
+    if force_reauth:
+        await ctx.clear_cookies()
+    if on_page_ready is None:
+        await _open_first_environment_check(mgr, identity, ctx)
+    page = await _acquire_login_page(mgr, identity, ctx)
+    if on_page_ready:
+        on_page_ready(page)
+    else:
+        await _focus(page)
+    return page
+
+
+async def _ks_remote_login_ready(page, host, detect_prompt) -> bool:
+    url = urlparse(page.url or "")
+    return (
+        url.scheme == "https" and url.hostname == host
+        and await detect_prompt(page) is False
+        and not await _ks_login_modal_visible(page)
+        and not await _page_has_auth_form_or_loading(
+            page, ('input[type="tel"]', 'input[type="password"]', 'input[autocomplete="one-time-code"]'),
+        )
+    )
+
+
 async def interactive_ks_login(mgr: BrowserManager, identity: Identity,
                                timeout_seconds: int = 180,
                                start_url: str = _KS_HOME_URL,
                                force_reauth: bool = False,
+                               on_page_ready=None,
                                ) -> Tuple[bool, str, str]:
     """快手扫码登录。打开真实窗口让用户扫码,落地登录态。
     返回 (是否成功, storage_state_json, nickname)。
     判定登录:优先等待 www.kuaishou.com 写入有效 webday7_st/web_st；若仅出现新 passToken
     则短等主站令牌落盘后再收尾，避免过早关窗导致主站 Cookie 缺失。用户中途关窗视为未登录。
     ⚠️ 选择器/登录态 Cookie 名随快手改版可能变化,集中在 _KS_LOGIN_COOKIES。"""
-    ctx = await mgr.open_headed(identity)
-    if force_reauth:
-        await ctx.clear_cookies()
-    await _open_first_environment_check(mgr, identity, ctx)
-    page = await _acquire_login_page(mgr, identity, ctx)
-    await _focus(page)
+    ctx = await (mgr.open_headed(identity, foreground=False) if on_page_ready else mgr.open_headed(identity))
     logged = False
     nickname = ""
     state_json = ""
     try:
+        page = await _prepare_ks_login_page(mgr, identity, ctx, force_reauth, on_page_ready)
         initial_pass_token = ""
         initial_web_st: set[str] = set()
         if not force_reauth:
@@ -386,10 +426,13 @@ async def interactive_ks_login(mgr: BrowserManager, identity: Identity,
             except Exception:
                 initial_pass_token = ""
                 initial_web_st = set()
-        nav_state = await _goto_login_page(page, start_url, identity=identity)
+        nav_state = await _goto_login_page(
+            page, start_url, identity=identity, focus=on_page_ready is None,
+        )
         if nav_state == "closed":
             return False, "", ""
-        await _focus(page)
+        if on_page_ready is None:
+            await _focus(page)
         # 新版按钮是 ``span[role=button].sidebar-login-button``，文案被拆成
         # “立即”+“登录”，旧的 text=登录 / [class*=login] 会点不中或点到容器。
         clicked_login_btn = await _click_ks_login_button(page, _KS_WEB_LOGIN_BUTTONS)
@@ -416,7 +459,10 @@ async def interactive_ks_login(mgr: BrowserManager, identity: Identity,
                 or bool(cur_web_st - initial_web_st)
                 or bool(cur_pass_token and cur_pass_token != initial_pass_token)
             )
-            if web_st_fresh and not await _ks_login_modal_visible(page):
+            if web_st_fresh and (
+                await _ks_remote_login_ready(page, "www.kuaishou.com", _detect_ks_login_prompt)
+                if on_page_ready else not await _ks_login_modal_visible(page)
+            ):
                 logged = True
                 break
             if cur_pass_token and (force_reauth or cur_pass_token != initial_pass_token):
@@ -424,7 +470,10 @@ async def interactive_ks_login(mgr: BrowserManager, identity: Identity,
                     pass_token_seen_at = waited
                 elif waited - pass_token_seen_at >= 6.0:
                     on_web = "www.kuaishou.com" in (page.url or "") and "/login" not in (page.url or "")
-                    if on_web and not await _ks_login_modal_visible(page):
+                    if on_web and (
+                        await _ks_remote_login_ready(page, "www.kuaishou.com", _detect_ks_login_prompt)
+                        if on_page_ready else not await _ks_login_modal_visible(page)
+                    ):
                         logged = True
                         break
             await asyncio.sleep(0.5)
@@ -444,25 +493,23 @@ async def interactive_ks_login(mgr: BrowserManager, identity: Identity,
 async def interactive_ks_creator_login(mgr: BrowserManager, identity: Identity,
                                        timeout_seconds: int = 180,
                                        force_reauth: bool = False,
+                                       on_page_ready=None,
                                        ) -> Tuple[bool, str, str]:
     """快手「创作者服务平台」登录(cp.kuaishou.com,发布用)。扫码后落地含创作者会话的登录态。
     返回 (是否成功, storage_state_json, nickname)。登录成功标志:出现有效 cp.api_st/api_ph。"""
-    ctx = await mgr.open_headed(identity)
-    if force_reauth:
-        await ctx.clear_cookies()
-    await _open_first_environment_check(mgr, identity, ctx)
-    page = await _acquire_login_page(mgr, identity, ctx)
-    await _focus(page)
+    ctx = await (mgr.open_headed(identity, foreground=False) if on_page_ready else mgr.open_headed(identity))
     logged = False
     nickname = ""
     state_json = ""
     try:
+        page = await _prepare_ks_login_page(mgr, identity, ctx, force_reauth, on_page_ready)
         nav_state = await _goto_login_page(
-            page, "https://cp.kuaishou.com/", identity=identity
+            page, "https://cp.kuaishou.com/", identity=identity, focus=on_page_ready is None,
         )
         if nav_state == "closed":
             return False, "", ""
-        await _focus(page)
+        if on_page_ready is None:
+            await _focus(page)
         await _click_ks_login_button(page, _KS_CREATOR_LOGIN_BUTTONS, wait_seconds=4.0)
         waited = 0.0
         while waited < timeout_seconds:
@@ -475,7 +522,13 @@ async def interactive_ks_creator_login(mgr: BrowserManager, identity: Identity,
             active = _ks_active_cookies(cookies)
             url_l = (page.url or "").lower()
             on_cp = "cp.kuaishou.com" in url_l and "/passport" not in url_l and "/login" not in url_l
-            if _ks_has_active_creator_st(active) or (on_cp and _ks_has_active_web_st(active)):
+            has_creator_st = _ks_has_active_creator_st(active)
+            if on_page_ready:
+                ready = has_creator_st and await _ks_remote_login_ready(
+                    page, "cp.kuaishou.com", _detect_ks_creator_login_prompt)
+            else:
+                ready = has_creator_st or (on_cp and _ks_has_active_web_st(active))
+            if ready:
                 await human_wait(page, 1500)
                 try:
                     state_json = json.dumps(

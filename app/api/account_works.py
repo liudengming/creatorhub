@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta
-from pathlib import Path
 from typing import Literal
 import logging
 
@@ -14,17 +13,14 @@ from sqlmodel import select
 
 from app import runtime as app_runtime
 from app.services.account_works import AccountWorkWriter
-from app.browser import fetch_account_works, fetch_douyin_account_works_api
+from app.browser import fetch_account_works
+from app.services.douyin_account_works import (
+    ANALYTICS_WARNING_PREFIX, CREATOR_WORKS_SOURCE, MANUAL_WORKS_READ, DouyinWorksRoute, read_douyin_account_works,
+)
 from app.db import get_session
 from app.models import AccountStatSnapshot, AccountWork, CommentRecord, DanmakuRecord, DouyinAccount, FollowEdge
 from app.progress_hub import progress_hub
 from app.platforms.bilibili import BilibiliClient
-from app.platforms.douyin import cookie_from_state as douyin_cookie_from_state
-from app.platforms.douyin.open_cli import (
-    DouyinOpenCliClient,
-    find_douyin_open_cli,
-    read_account_cli_meta,
-)
 from app.platforms.facebook import FacebookClient
 from app.platforms.instagram import InstagramClient
 from app.platforms.rednote import delete_rednote_work, update_rednote_visibility
@@ -35,7 +31,7 @@ from app.services import account_profiles as account_profiles_service
 from app.services import thumb_cache
 from app.services import watch_records as watch_records_service
 from app.services.session_keepalive import persist_refreshed_session
-from app.transport_matrix import douyin_client_environment, resolve_transport
+from app.transport_matrix import resolve_transport
 
 router = APIRouter()
 
@@ -90,6 +86,7 @@ async def sync_account_works(account_id: int, async_mode: bool = False):
             if platform in {"douyin", "bilibili", "rednote", "instagram", "twitter", "facebook", "youtube"}
             else None
         )
+        douyin_route = DouyinWorksRoute.from_transport(transport) if platform == "douyin" else None
         effective_mode = (
             transport["effective_mode"]
             if transport
@@ -99,7 +96,7 @@ async def sync_account_works(account_id: int, async_mode: bool = False):
                 else "browser"
             )
         )
-        if app_runtime.browser is None and effective_mode in {"browser"}:
+        if app_runtime.browser is None and effective_mode == "browser":
             raise HTTPException(503, "浏览器未就绪")
         if app_runtime.browser is None and effective_mode in {"hybrid", "auto"} and platform not in {"bilibili", "rednote", "instagram", "facebook", "youtube", "tiktok"}:
             raise HTTPException(503, "浏览器未就绪")
@@ -114,8 +111,7 @@ async def sync_account_works(account_id: int, async_mode: bool = False):
         )
         direct_ua = account_profiles_service._direct_request_ua(
             identity if identity is not None else acc)
-        direct_environment = douyin_client_environment(
-            identity if identity is not None else acc)
+        douyin_account = DouyinAccount.model_validate(acc) if douyin_route else None
         source = "api" if effective_mode in {"api", "native"} else "browser"
         tk_author_stats: dict = {}
         tk_state = (acc.storage_state or acc.creator_storage_state or "") if platform == "tiktok" else ""
@@ -138,46 +134,12 @@ async def sync_account_works(account_id: int, async_mode: bool = False):
         yt_proxy = (acc.proxy or "") if platform == "youtube" else ""
     async def _fetch():
         nonlocal source
-        if platform == "douyin" and effective_mode in {"api", "hybrid"}:
-            eng = app_runtime.cfg.engine
-            cli_path = str(getattr(eng, "douyin_open_cli_path", "") or "")
-            data_dir = Path(app_runtime.cfg.db_path).expanduser().resolve().parent
-            if (
-                bool(getattr(eng, "douyin_open_cli_enabled", False))
-                and bool(getattr(eng, "douyin_open_cli_use_for_account_works", True))
-                and find_douyin_open_cli(cli_path)
-                and read_account_cli_meta(data_dir, account_id).get("logged_in")
-            ):
-                cli_client = DouyinOpenCliClient(
-                    binary_path=cli_path,
-                    data_dir=data_dir,
-                    account_id=account_id,
-                    timeout_seconds=float(getattr(eng, "douyin_open_cli_timeout_seconds", 120) or 120),
-                )
-                cli_items, cli_err = await cli_client.fetch_own_videos(max_pages=10, count=30)
-                if not cli_err:
-                    source = "open_cli"
-                    return cli_items, ("" if cli_items else "empty_confirmed")
-                logging.getLogger("creatorhub.works").info(
-                    "抖音官方 CLI 同步本账号作品失败(%s)，账号#%s 回退网页 API/浏览器", cli_err[:120], account_id
-                )
-            cookie = douyin_cookie_from_state(acc.storage_state or acc.creator_storage_state or "")
-            api_items, api_err = await fetch_douyin_account_works_api(
-                cookie, direct_ua, uid,
-                timeout=app_runtime.cfg.engine.request_timeout_seconds, proxy=acc.proxy or "",
-                environment=direct_environment)
-            if (
-                api_items
-                or effective_mode == "api"
-                or api_err == "empty"
-                or (api_err and classify_platform_error(api_err)[0] in {RiskCategory.AUTH, RiskCategory.RISK})
-            ):
-                source = "api"
-                return api_items, api_err
-            logging.getLogger("creatorhub.works").info(
-                "抖音本账号作品 API 空响应(%s)，账号#%s 回退浏览器获取", api_err, account_id
+        if douyin_route:
+            items, source, error = await read_douyin_account_works(
+                app_runtime.cfg, app_runtime.browser, douyin_account, identity, douyin_route,
+                MANUAL_WORKS_READ, user_agent=direct_ua,
             )
-            source = "browser_fallback"
+            return items, error
         elif platform == "bilibili" and effective_mode in {"api", "hybrid"} and bili_state:
             bcli = BilibiliClient(
                 bili_state,
@@ -441,8 +403,8 @@ async def sync_account_works(account_id: int, async_mode: bool = False):
                   "source": source,
                   "configured_mode": (transport["configured_mode"]
                                       if transport else effective_mode)}
-        if platform == "xhs" and err:
-            result.update(partial=True, warning=err)
+        if (platform == "xhs" or source == CREATOR_WORKS_SOURCE) and err:
+            result.update(partial=True, warning=err.removeprefix(ANALYTICS_WARNING_PREFIX))
         return result
 
     if not async_mode:

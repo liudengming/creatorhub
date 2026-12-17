@@ -284,7 +284,7 @@ function workCard(w) {
       <div class="ncard-foot">
         <span class="metric like">${ic("i-heart")}${fmtNum(w.like_count)}</span>
         <span class="metric">${ic("i-msg")}${fmtNum(w.comment_count)}</span>
-        ${w.play_count ? `<span class="metric">${ic("i-play")}${fmtNum(w.play_count)}</span>` : ""}
+        ${w.play_count != null && (w.platform === "douyin" || w.play_count) ? `<span class="metric">${ic("i-play")}${fmtNum(w.play_count)}</span>` : ""}
         <span class="like">${fmtTime(w.create_time)}</span>
       </div>
       <div class="ncard-actions">

@@ -18,7 +18,6 @@ from app.browser import (
     fetch_bili_videos,
     fetch_channels_works,
     fetch_creator_published,
-    fetch_douyin_account_works_api,
     fetch_facebook_post_detail,
     fetch_ig_posts,
     fetch_ks_video_detail,
@@ -62,6 +61,9 @@ from app.platforms.tiktok import TikTokNativeClient, extract_tiktok_work_stats, 
 from app.platforms.twitter import TwitterClient, parse_twitter_creator_work
 from app.platforms.youtube import YouTubeClient, parse_youtube_creator_work
 from app.risk import RiskCategory, classify_platform_error
+from app.services.douyin_account_works import (
+    CREATOR_WORKS_SOURCE, GROWTH_WORKS_READ, DouyinWorksRoute, read_douyin_account_works,
+)
 from app.transport_matrix import douyin_client_environment, resolve_transport
 
 log = logging.getLogger("creatorhub.growth")
@@ -673,7 +675,8 @@ async def fetch_growth_samples(
 ) -> Tuple[list[GrowthSample], str, str]:
     """根据监控任务配置采集全平台实时作品指标（含二期深度补全）。"""
     samples, source, error = await _fetch_growth_samples_core(engine, watch, account)
-    if samples and getattr(watch, "enrich_detail_metrics", False):
+    creator_read_warned = source == CREATOR_WORKS_SOURCE and bool(error)
+    if samples and not creator_read_warned and getattr(watch, "enrich_detail_metrics", False):
         samples = await _enrich_growth_samples(engine, watch, account, samples)
     return samples, source, error
 
@@ -725,46 +728,15 @@ async def _fetch_growth_samples_core(
         like_reliable = True
 
         if platform == "douyin":
-            eng = engine.cfg.engine
-            cli_path = str(getattr(eng, "douyin_open_cli_path", "") or "")
-            data_dir = Path(engine.cfg.db_path).expanduser().resolve().parent
-            if (
-                bool(getattr(eng, "douyin_open_cli_enabled", False))
-                and bool(getattr(eng, "douyin_open_cli_use_for_account_works", True))
-                and find_douyin_open_cli(cli_path)
-                and account.id is not None
-                and read_account_cli_meta(data_dir, account.id).get("logged_in")
-            ):
-                cli_client = DouyinOpenCliClient(
-                    binary_path=cli_path,
-                    data_dir=data_dir,
-                    account_id=account.id,
-                    timeout_seconds=float(getattr(eng, "douyin_open_cli_timeout_seconds", 120) or 120),
-                )
-                cli_items, cli_err = await cli_client.fetch_own_videos(max_pages=min(6, max_pages), count=30)
-                if not cli_err and cli_items:
-                    works = cli_items
-                    source = "open_cli"
-                    play_reliable = any((w.get("play_count") or 0) > 0 for w in works)
-            if not works:
-                transport = resolve_transport(engine.cfg, "douyin", "account_works", account)
-                mode = transport["effective_mode"]
-                if mode in {"api", "hybrid"}:
-                    cookie = dy_cookie_from_state(state) or raw_cookie
-                    api_items, api_err = await fetch_douyin_account_works_api(
-                        cookie, ua, uid, timeout=timeout, proxy=proxy, environment=dy_env
-                    )
-                    if api_items:
-                        works = api_items
-                        source = "api"
-                    elif mode == "api" or (api_err and classify_platform_error(api_err)[0] in {RiskCategory.AUTH, RiskCategory.RISK}):
-                        err = api_err or "empty"
-                if not works and not err and engine.browser is not None and identity is not None:
-                    works, err = await fetch_account_works(
-                        engine.browser, identity, platform, uid, max_scrolls=max_pages, block_media=block_media
-                    )
-                    source = "browser"
-                play_reliable = any((w.get("play_count") or 0) > 0 for w in works)
+            route = DouyinWorksRoute.resolve(engine.cfg, account)
+            works, source, err = await read_douyin_account_works(
+                engine.cfg, engine.browser, account, identity, route, GROWTH_WORKS_READ,
+                user_agent=ua, max_pages=max_pages, recent_works=watch.recent_works or 0,
+                timeout=timeout,
+            )
+            play_reliable = source == CREATOR_WORKS_SOURCE or any(
+                (work.get("play_count") or 0) > 0 for work in works
+            )
 
         elif platform == "bilibili" and (state or raw_cookie):
             bcli = BilibiliClient(state or raw_cookie, ua, proxy=proxy, timeout=timeout)
@@ -875,7 +847,7 @@ async def _fetch_growth_samples_core(
             )
             if s is not None
         ]
-        if platform == "xhs" and samples and err:
+        if (platform == "xhs" or source == CREATOR_WORKS_SOURCE) and samples and err:
             return samples, source, err
         return samples, source, ("" if samples else (err or "empty"))
 

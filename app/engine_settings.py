@@ -39,6 +39,7 @@ class EngineSettingsPatch(BaseModel):
     xhs_publish_role_force_browser: bool | None = None
     rednote_read_mode: Literal["browser", "hybrid", "api"] | None = None
     douyin_read_mode: Literal["hybrid", "api", "browser"] | None = None
+    douyin_account_works_source: Literal["auto", "profile", "creator"] | None = None
     tiktok_read_mode: Literal["auto", "native", "browser"] | None = None
     channels_read_mode: Literal["auto", "protocol", "browser"] | None = None
     bilibili_read_mode: Literal["hybrid", "api", "browser"] | None = None

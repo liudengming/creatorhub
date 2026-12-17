@@ -10,7 +10,11 @@ import time
 from sqlmodel import select
 
 from app.services.account_works import AccountWorkWriter
-from app.browser import fetch_account_works, fetch_bili_self_profile, fetch_channels_self_profile, fetch_douyin_account_works_api, fetch_facebook_self_profile, fetch_ig_self_profile, fetch_ks_creator_profile, fetch_ks_self_profile, fetch_rednote_self_profile, fetch_self_profile, fetch_twitter_self_profile, fetch_xhs_self_profile, fetch_youtube_self_profile
+from app.work_snapshots import douyin_work_is_private
+from app.services.douyin_account_works import (
+    CREATOR_WORKS_SOURCE, HEALTH_WORKS_READ, DouyinWorksRoute, read_douyin_account_works,
+)
+from app.browser import fetch_account_works, fetch_bili_self_profile, fetch_channels_self_profile, fetch_facebook_self_profile, fetch_ig_self_profile, fetch_ks_creator_profile, fetch_ks_self_profile, fetch_rednote_self_profile, fetch_self_profile, fetch_twitter_self_profile, fetch_xhs_self_profile, fetch_youtube_self_profile
 from app.browser.tiktok_fetcher import fetch_tiktok_self_profile
 from app.db import get_session
 from app.engine.cadence import periodic_deadline
@@ -1727,22 +1731,20 @@ class HealthProbeMixin:
                     if not self.risk.preflight(
                             aid, OperationKind.READ_HEAVY).allowed:
                         continue
-                    if platform == "douyin" and self.cfg.engine.douyin_read_mode in {"api", "hybrid"}:
+                    source = ""
+                    if platform == "douyin":
                         with get_session() as s:
-                            acc_row = s.get(DouyinAccount, aid)
-                            state = (acc_row.storage_state or acc_row.creator_storage_state or "") if acc_row else ""
-                            ua = self._direct_request_ua(identity if identity is not None else acc_row)
-                            proxy = (acc_row.proxy or "") if acc_row else ""
-                        items, err = await fetch_douyin_account_works_api(
-                            dy_cookie_from_state(state), ua, uid,
-                            timeout=self.cfg.engine.request_timeout_seconds,
-                            proxy=proxy,
-                            environment=douyin_client_environment(identity))
-                        if not items and self.cfg.engine.douyin_read_mode == "hybrid":
-                            log.debug("抖音作品健康检查 API 空响应(%s)，账号#%s 回退浏览器", err, aid)
-                            items, err = await fetch_account_works(
-                                self.browser, identity, platform, uid,
-                                block_media=bool(self.cfg.engine.block_media_resources))
+                            row = s.get(DouyinAccount, aid)
+                            if row is None:
+                                continue
+                            account = DouyinAccount.model_validate(row)
+                        route = DouyinWorksRoute.resolve(self.cfg, account)
+                        identity = self.browser.identity_for(account)
+                        items, source, err = await read_douyin_account_works(
+                            self.cfg, self.browser, account, identity,
+                            route, HEALTH_WORKS_READ,
+                            user_agent=self._direct_request_ua(identity),
+                        )
                     elif platform == "tiktok" and str(getattr(self.cfg.engine, "tiktok_read_mode", "native") or "native").lower() in {"native", "auto"}:
                         from app.browser.hub_works import _norm_tiktok_work
                         with get_session() as s:
@@ -1788,7 +1790,7 @@ class HealthProbeMixin:
                             block_media=bool(self.cfg.engine.block_media_resources),
                             author_stats_out=tk_author_stats if platform == "tiktok" else None,
                             xhs_account_works_source=self.cfg.engine.xhs_account_works_source)
-                    if err and not (platform == "xhs" and err == "empty_confirmed"):
+                    if err and not ((platform == "xhs" or source == CREATOR_WORKS_SOURCE) and err == "empty_confirmed"):
                         self.risk.record_failure(aid, OperationKind.READ_HEAVY, err)
                     else:
                         self.risk.record_success(aid, OperationKind.READ_HEAVY)
@@ -1818,21 +1820,21 @@ class HealthProbeMixin:
                 continue
             self._stamp_active(aid)
             try:
-                await self._eval_work_health(aid, platform, items)
+                await self._eval_work_health(aid, platform, items, reliable_play_count=source == CREATOR_WORKS_SOURCE)
             except Exception as e:
                 log.warning("作品健康:账号 %s 评估失败 %s", aid, e)
 
     # 视为「异常/受限」的状态关键词(命中即告警)
     _BAD_STATUS = ("违规", "删除", "下架", "不适宜", "限流", "私密", "仅自己", "审核不")
 
-    async def _eval_work_health(self, account_id, platform, items):
+    async def _eval_work_health(self, account_id, platform, items, *, reliable_play_count=False):
         """upsert 本账号作品 + 判定 0播/违规告警 + 写数据快照。"""
         now = datetime.utcnow()
         zero_hours = self.cfg.engine.work_health_zero_play_hours
         cutoff = time.time() - self.cfg.engine.work_health_recent_days * 86400
         # 尚未明确标记缺失播放量的适配器，继续用批次内正数确认来源可用。
         explicit_play = {"shipinhao", "kuaishou", "rednote", "tiktok"}
-        play_reliable = platform in explicit_play or any((w.get("play_count") or 0) > 0 for w in items)
+        play_reliable = reliable_play_count or platform in explicit_play or any((w.get("play_count") or 0) > 0 for w in items)
         alerts = []
         with get_session() as s:
             writer = AccountWorkWriter(s, account_id, platform, now)
@@ -1852,7 +1854,10 @@ class HealthProbeMixin:
                                    else "⚠️ 作品状态异常",
                                    f"{nick}:「{title}」当前状态「{st}」"))
                     rec.status_alerted = st
-                if play_reliable and w.get("play_count") == 0 and ct:
+                if (
+                    play_reliable and w.get("play_count") == 0 and ct
+                    and not (platform == "douyin" and douyin_work_is_private(rec.raw_json))
+                ):
                     age_h = (time.time() - ct) / 3600
                     if (age_h >= zero_hours and (rec.play_count or 0) == 0
                             and not rec.zero_play_alerted):
@@ -1868,7 +1873,9 @@ class HealthProbeMixin:
             proxy=acc_proxy,
         )
         if self.cfg.engine.work_health_stat_snapshots:
-            self._write_stat_snapshot(account_id, platform, items)
+            self._write_stat_snapshot(
+                account_id, platform, items, use_saved_works=reliable_play_count and platform == "douyin",
+            )
         if alerts:
             try:
                 for title, body in alerts:
@@ -1877,7 +1884,7 @@ class HealthProbeMixin:
             except Exception:
                 pass
 
-    def _write_stat_snapshot(self, account_id, platform, items):
+    def _write_stat_snapshot(self, account_id, platform, items, *, use_saved_works=False):
         """每账号每天一行数据快照(粉丝/作品/互动合计),供「数据」趋势视图。"""
         day = (datetime.utcnow() + timedelta(hours=8)).strftime("%Y-%m-%d")  # 东八区日期
         with get_session() as s:
@@ -1888,6 +1895,14 @@ class HealthProbeMixin:
             if not snap:
                 snap = AccountStatSnapshot(platform=platform, account_id=account_id, date=day)
             snap.follower_count = (acc.follower_count if acc else 0) or snap.follower_count
+            if items and use_saved_works:
+                works = {}
+                for row in s.exec(select(AccountWork).where(
+                    AccountWork.account_id == account_id, AccountWork.platform == platform,
+                ).order_by(AccountWork.id)):
+                    works.setdefault(row.item_id, row)
+                items = [row.model_dump(include={"like_count", "comment_count", "play_count"})
+                         for row in works.values()]
             snap.aweme_count = (acc.aweme_count if acc else 0) or snap.aweme_count or len(items)
             # 只有带作品列表(作品健康那趟)才更新互动合计;粉丝-only 快照不清零已有合计
             if items:

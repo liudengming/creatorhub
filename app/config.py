@@ -79,6 +79,7 @@ class EngineConfig:
     # 海外小红书(Rednote)读取通道: hybrid=XYS/XYW+b1 直连优先、普通兼容失败回退页面(默认推荐); api=仅直连; browser=仅页面
     rednote_read_mode: str = "hybrid"        # hybrid | api | browser
     douyin_read_mode: str = "hybrid"         # 默认 API 优先/浏览器回退；api=仅 API；browser=仅浏览器
+    douyin_account_works_source: str = "auto"  # auto | profile | creator
     # native=纯 Python 离线签名直连；browser=已授权页面；auto=直连优先/页面回退。
     tiktok_read_mode: str = "native"          # native | auto | browser
     # B站读写通道: hybrid=WBI/Cookie直连优先、明确风控兼容失败时回退页面; api=仅直连; browser=仅页面
@@ -299,6 +300,9 @@ def load_config(path: str | None = None) -> Config:
         xhs_works_source = str(cfg.engine.xhs_account_works_source or "").strip().lower()
         cfg.engine.xhs_account_works_source = (
             xhs_works_source if xhs_works_source in {"profile", "creator"} else "profile")
+        douyin_works_source = str(cfg.engine.douyin_account_works_source or "").strip().lower()
+        cfg.engine.douyin_account_works_source = (
+            douyin_works_source if douyin_works_source in {"auto", "profile", "creator"} else "auto")
         proxy_port = int(cfg.engine.channels_proxy_port or 2023)
         cfg.engine.channels_proxy_port = proxy_port if 1024 <= proxy_port <= 65535 else 2023
         for name, default in (

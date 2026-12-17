@@ -211,6 +211,7 @@ async def list_accounts(platform: str | None = None):
                 "total_favorited": a.total_favorited,
                 "gender": a.gender,
                 "has_creator": has_creator,
+                "has_creator_storage": bool(a.creator_storage_state),
                 "has_read_login": has_read_login,
                 "has_publish_session": has_creator,
                 "has_monitor_session": has_monitor_session(a),

@@ -18,6 +18,7 @@ engine:
   xhs_keepalive_interval_seconds: 14400 # 小红书独立保活体检周期(秒,默认4小时降频防机械心跳;0=跟随全局)
   rednote_read_mode: hybrid       # 海外小红书:hybrid=XYS/XYW+b1直连优先失败回退页面(默认推荐);api=仅直连;browser=仅页面
   douyin_read_mode: hybrid         # hybrid=API优先，普通兼容失败才回退浏览器；验证/风控直接冷却
+  douyin_account_works_source: auto # auto=按登录态自动选择，profile=个人主页，creator=创作者中心
   tiktok_read_mode: native         # native=全程离线直连、不打开浏览器;auto=失败页面回退;browser=仅页面
   bilibili_read_mode: hybrid       # hybrid=WBI直连优先、兼容失败回退浏览器;api=仅直连;browser=仅页面
   bilibili_write_mode: hybrid      # hybrid=CSRF/WBI直连优先(评论/私信/关注);api=仅直连;browser=仅页面

@@ -20,7 +20,8 @@ from app.engine.growth_fetch import fetch_growth_samples
 from app.engine.monitor_helpers import _round_robin_by_account, log
 from app.models import DouyinAccount, WorkGrowthWatch
 from app.notifier import broadcast_notification
-from app.risk import OperationKind
+from app.risk import OperationKind, RiskCategory, classify_platform_error
+from app.services.douyin_account_works import ANALYTICS_WARNING_PREFIX, CREATOR_WORKS_SOURCE
 from app.services import thumb_cache
 
 
@@ -117,7 +118,11 @@ class GrowthWatchMixin:
                     res = await self._scan_growth_watch_locked(watch_id)
                     error = res.get("error")
                     if account_id and res.get("ok") and not res.get("skipped"):
-                        self.risk.record_success(account_id, op_kind)
+                        warning = res.get("warning") or ""
+                        if res.get("source") == CREATOR_WORKS_SOURCE and classify_platform_error(warning)[0] == RiskCategory.RISK:
+                            self.risk.record_failure(account_id, op_kind, warning)
+                        else:
+                            self.risk.record_success(account_id, op_kind)
                         self._stamp_active(account_id)
                     elif account_id and error and not res.get("skipped"):
                         self.risk.record_failure(account_id, op_kind, error)
@@ -173,7 +178,13 @@ class GrowthWatchMixin:
             proxy=acc_proxy,
         )
 
-        eval_res = evaluate_and_persist_samples(watch_id, samples, source=source, partial_warning=error or "")
+        analytics_warning = ""
+        if error and error.startswith(ANALYTICS_WARNING_PREFIX):
+            analytics_warning = error.removeprefix(ANALYTICS_WARNING_PREFIX)
+            error = ""
+        eval_res = evaluate_and_persist_samples(
+            watch_id, samples, source=source, partial_warning=error or "", analytics_warning=analytics_warning,
+        )
         alerts = eval_res.get("alerts") or []
         watch_snap = eval_res.get("watch_snapshot") or {}
 
@@ -245,6 +256,6 @@ class GrowthWatchMixin:
             "notifications_sent": sent_notifications,
             "source": source,
         }
-        if error:
-            result.update(partial=True, warning=error)
+        if error or analytics_warning:
+            result.update(partial=True, warning=error or analytics_warning)
         return result

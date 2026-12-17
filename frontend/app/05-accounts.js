@@ -707,7 +707,7 @@ async function refreshAccounts({ quiet = false } = {}) {
       : (a.status === "invalid"
           ? `<button class="sm warning-action" onclick="chooseAccountRelogin(${a.id})">重新登录</button>`
           : `<button class="ghost sm" onclick="chooseAccountRelogin(${a.id})" title="${isXhs ? "重新扫码登录当前授权" : "重新扫码登录"}">重新登录</button>`);
-    const creatorLoginButton = isXhs && !a.has_creator
+    const creatorLoginButton = (isXhs || a.platform === "douyin") && !a.has_creator
       ? `<button class="ghost sm" onclick="chooseAccountRelogin(${a.id},'creator')">补创作登录</button>` : "";
     const accountStatusLabel = a.status === "invalid"
       ? "登录失效" : (isXhs && !a.has_read_login && a.has_creator ? "创作登录正常" : "正常");

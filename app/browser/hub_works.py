@@ -13,6 +13,7 @@ from app.db import get_session
 from app.models import AccountWork
 from app.work_snapshots import channels_share_url, read_work_snapshot, serialize_work_snapshot
 from app.browser.channels_fetcher import fetch_channels_works
+from app.browser.douyin_creator_works import fetch_douyin_creator_works
 from app.browser.fetcher import fetch_videos
 from app.browser.hub_common import _bili_cookie_str, _facebook_cookie_str, _first, _ig_cookie_str, _num, _rednote_cookie_str, _self_profile_link, _twitter_cookie_str, _youtube_cookie_str
 from app.browser.ks_fetcher import fetch_ks_self_profile, fetch_ks_videos
@@ -27,27 +28,29 @@ def _optional_play_count(value):
     return None if value is None else _num(value)
 
 
-def _norm_douyin_work(it: dict) -> Optional[dict]:
+def _norm_douyin_work(it: dict, *, creator: bool = False) -> Optional[dict]:
     aid = str(it.get("aweme_id") or "")
     if not aid:
         return None
-    stats = it.get("statistics") or {}
+    stats = it.get("statistics")
+    stats = stats if isinstance(stats, dict) else {}
     from app.platforms.douyin.extract import pick_douyin_cover
     cover_u = pick_douyin_cover(it.get("video")) or ""
     return {
         "item_id": aid,
         "raw_json": serialize_work_snapshot(it),
-        "desc": (it.get("desc") or "").strip(),
+        "desc": str(it.get("desc") or "").strip(),
         "media_type": "images" if it.get("images") else "video",
         "cover_url": cover_u,
-        "create_time": int(it.get("create_time") or 0),
-        "like_count": _num(stats.get("digg_count")),
-        "comment_count": _num(stats.get("comment_count")),
-        "collect_count": _num(stats.get("collect_count")),
-        "share_count": _num(stats.get("share_count")),
+        "create_time": _num(it.get("create_time")),
+        **{
+            field: (None if creator and stats.get(key) is None else _num(stats.get(key)))
+            for field, key in (("like_count", "digg_count"), ("comment_count", "comment_count"),
+                               ("collect_count", "collect_count"), ("share_count", "share_count"))
+        },
         # 公开 Web 接口可能用 0 占位。
-        "play_count": _num(stats.get("play_count")) or None,
-        "status": "",
+        "play_count": _optional_play_count(stats.get("play_count")) if creator else (_num(stats.get("play_count")) or None),
+        "status": None if creator else "",
     }
 
 
@@ -312,6 +315,15 @@ _XHS_ACCOUNT_WORK_SOURCES = {
     "profile": (_fetch_xhs_profile_account_works, _norm_xhs_work),
     "creator": (_fetch_xhs_creator_works, _norm_xhs_creator_work),
 }
+
+
+async def fetch_douyin_creator_account_works(
+    mgr: BrowserManager, identity, *, max_pages: int, block_media: bool, target_items: int | None = None,
+) -> Tuple[List[dict], str]:
+    items, error = await fetch_douyin_creator_works(
+        mgr, identity, max_pages=max_pages, block_media=block_media, target_items=target_items,
+    )
+    return [work for item in items if (work := _norm_douyin_work(item, creator=True))], error
 
 
 async def fetch_account_works(mgr: BrowserManager, identity, platform: str, uid: str,

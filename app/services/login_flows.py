@@ -281,7 +281,12 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
             is_rednote = platform == "rednote"
             is_tiktok = platform == "tiktok"
             observed_profile = {}
-            if (is_xhs or is_rednote) and not creator:
+            if strategy.verify_new_account and interaction is not None and not account_id:
+                identity.bridge_states = (state_json,)
+                observed_profile = await strategy.verify_profile(app_runtime.browser, identity)
+                if not (observed_profile.get("sec_uid") or observed_profile.get("douyin_id")):
+                    raise HTTPException(409, "无法核验扫码账号的平台 ID，请重新扫码或使用本机登录")
+            elif (is_xhs or is_rednote) and not creator:
                 raw_observed = getattr(
                     identity, "observed_login_profile", {}) or {}
                 if isinstance(raw_observed, dict):
@@ -497,7 +502,9 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                 environment=login_environment,
             )
 
-            if is_xhs or is_rednote:
+            if strategy.verify_new_account and interaction is not None:
+                profile_status = "ok"
+            elif is_xhs or is_rednote:
                 # 无论是主站扫码还是创作者扫码，均不立刻切换裸 HTTP 协议栈调资料接口，
                 # 避免刚登录完成 100ms 内出现浏览器/HTTP 双端 TLS+UA 或出口 IP 撕裂触发风控。
                 profile_status = (
@@ -616,7 +623,7 @@ async def _verify_remote_relogin(identity, strategy, expected, state, *, scope_c
         cookies = [
             cookie for cookie in cookies
             if cookie.get("name") in strategy.creator_cookies
-            or cookie.get("domain", "").lstrip(".") == f"creator.{strategy.remote_host}"
+            or cookie.get("domain", "").lstrip(".") == strategy.creator_cookie_host
         ]
     if not cookies:
         raise HTTPException(409, "平台未返回可保存的登录会话，请重新扫码")

@@ -8,7 +8,9 @@ from sqlmodel import Session, select
 
 from app.models import AccountWork
 from app.work_snapshots import (
+    DOUYIN_CREATOR_ANALYTICS,
     channels_share_url,
+    douyin_creator_analytics,
     read_work_snapshot,
     serialize_work_snapshot,
     set_channels_share_url,
@@ -52,6 +54,16 @@ class AccountWorkWriter:
                         if not snapshot:
                             continue
                         set_channels_share_url(snapshot, channels_share_url(snapshot) or previous_link)
+                        value = serialize_work_snapshot(snapshot) or row.raw_json
+                if key == "raw_json" and self.platform == "douyin" and not created:
+                    previous_analytics = douyin_creator_analytics(read_work_snapshot(row.raw_json))
+                    if previous_analytics:
+                        snapshot = read_work_snapshot(value)
+                        if not snapshot:
+                            continue
+                        snapshot[DOUYIN_CREATOR_ANALYTICS] = {
+                            **previous_analytics, **douyin_creator_analytics(snapshot),
+                        }
                         value = serialize_work_snapshot(snapshot) or row.raw_json
                 setattr(row, key, value)
         row.fetched_at = self.fetched_at

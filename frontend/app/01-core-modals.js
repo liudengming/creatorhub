@@ -453,7 +453,7 @@ function _uiKey(e) {
   if (e.isComposing || e.defaultPrevented) return;
   if (e.key === "Escape") uiModalCancel();
   else if (e.key === "Enter" && document.activeElement
-      && !["TEXTAREA", "BUTTON"].includes(document.activeElement.tagName)) uiModalOk();
+      && !["TEXTAREA", "BUTTON"].includes(document.activeElement.tagName)) $("ui-ok").click();
 }
 function uiModalCancel() { _uiClose(_uiCancelVal); }
 function uiEditorError(message, fieldId = "") {
@@ -503,7 +503,7 @@ async function uiModalOk() {
 function _uiOpen(title, hint, { okText = "确定", danger = false, wide = false, submit = null, icon = "i-edit", busyText = "保存中", noticeText = undefined, hideCancel = false } = {}) {
   const previousExtraAction = $("ui-extra-action");
   if (previousExtraAction) previousExtraAction.remove();
-  $("ui-remote-scan")?.remove();
+  $("ui-local-scan")?.remove();
   const cancelBtn = document.querySelector("#ui-actions > .ghost");
   if (cancelBtn) cancelBtn.hidden = !!hideCancel;
   $("ui-title").textContent = title || "";
@@ -513,6 +513,8 @@ function _uiOpen(title, hint, { okText = "确定", danger = false, wide = false,
   _uiSubmit = submit; _uiBusy = false; _uiBusyText = busyText || "保存中";
   uiEditorNotice(noticeText !== undefined ? noticeText : (submit ? "更改仅在保存后生效" : ""));
   const ok = $("ui-ok");
+  ok.onclick = uiModalOk;
+  ok.disabled = false;
   ok.innerHTML = `<svg aria-hidden="true"><use href="#${danger ? "i-trash" : "i-check"}"/></svg>` + esc(okText);
   ok.classList.toggle("danger", !!danger);
   ok.style.cssText = "flex:0 0 auto";

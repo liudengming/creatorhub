@@ -1204,7 +1204,7 @@
     flex:0 0 auto; margin-top:0; padding-top:14px;
     border-top:1px solid var(--line-soft); background:var(--surface);
   }
-  #uimodal #ui-actions:has(#ui-remote-scan) { justify-content:flex-end; }
+  #uimodal #ui-actions:has(#ui-local-scan) { justify-content:flex-end; }
   #uimodal .fp-edit-tabs {
     position:sticky; top:-2px; z-index:2; display:grid;
     grid-template-columns:1fr 1fr; gap:6px; margin:0 0 14px; padding:2px 0 8px;
@@ -12097,8 +12097,8 @@
         </div>
         <div class="remote-login-actions">
           <button class="ghost" type="button" onclick="this.closest('dialog').close()">关闭</button>
-          <button id="remote-login-local" type="button" onclick="startSelectedLocalLogin()">本机扫码登录</button>
-          <button id="remote-login-generate" class="ghost" type="button" onclick="startSelectedRemoteLogin()">远程扫码登录</button>
+          <button id="remote-login-local" class="ghost" type="button" onclick="startSelectedLocalLogin()">本机扫码登录</button>
+          <button id="remote-login-generate" type="button" onclick="startSelectedRemoteLogin()">远程扫码登录</button>
           <button id="remote-login-copy" type="button" onclick="copyRemoteCreatorLogin()" hidden>复制链接</button>
         </div>
       </dialog>
@@ -14367,13 +14367,22 @@
                     </select>
                   </div>
                   <div class="form-field">
+                    <label for="engine-douyin_account_works_source">本账号作品同步来源</label>
+                    <select id="engine-douyin_account_works_source" name="douyin_account_works_source" disabled>
+                      <option value="auto">自动选择（默认）</option>
+                      <option value="profile">个人主页</option>
+                      <option value="creator">创作者中心</option>
+                    </select>
+                    <p class="field-help">适用于手动与定时作品同步。自动选择会优先使用已绑定的创作者中心。指定创作者中心时需要对应登录态。</p>
+                  </div>
+                  <div class="form-field">
                     <label for="engine-douyin_write_mode">评论、关注与私信写入</label>
                     <select id="engine-douyin_write_mode" name="douyin_write_mode" disabled title="推荐走真实浏览器模拟操作以对齐原生签名栈、降低风控概率；作品发布固定走创作中心浏览器">
                       <option value="browser">仅浏览器模拟操作（推荐 · 防风控）</option>
                       <option value="hybrid">API 优先，明确失败回退浏览器</option>
                       <option value="api">仅 API 直连（不打开浏览器）</option>
                     </select>
-                    <p class="field-help">开启官方 CLI 并扫码授权后，本账号作品同步与视频文案提取可走抖音官方开放接口。<a class="channels-inline-jump" href="#douyin-cli-card" onclick="event.preventDefault();openDouyinCliSettings()">前往抖音官方 CLI 配置 →</a></p>
+                    <p class="field-help">开启官方 CLI 并扫码授权后，可通过官方接口提取视频文案。本账号作品同步选择「自动选择」时也可使用官方 CLI。<a class="channels-inline-jump" href="#douyin-cli-card" onclick="event.preventDefault();openDouyinCliSettings()">前往抖音官方 CLI 配置 →</a></p>
                   </div>
                   <details class="eng-sub-details">
                     <summary>细分：本账号资料、粉丝、私信与弹幕读取通道</summary>

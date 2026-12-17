@@ -128,6 +128,8 @@ async def start_remote_login(
     scopes = remote_login_scopes().get(platform, ())
     if not scopes:
         raise HTTPException(400, "该平台暂未支持远程登录")
+    if scope != "auto" and scope not in scopes:
+        raise HTTPException(400, "该登录范围暂未支持远程登录")
     creator = "creator" in scopes and scope != "read"
     if account_id is not None:
         with get_session() as db:

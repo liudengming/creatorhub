@@ -782,6 +782,14 @@ export function AccountMatrixCenter({ ctx }) {
     if (!issue) {
       items.push({ key: "relogin-alt", icon: "qr", label: "重新扫码登录", onSelect: () => actions?.chooseRelogin?.(acc.id, acc.platform, acc.display_name) });
     }
+    if (["douyin", "kuaishou"].includes(acc.platform)) {
+      items.push({
+        key: "creator-relogin",
+        icon: "qr",
+        label: acc.platform === "douyin" ? "扫码登录抖音创作者中心" : "扫码登录快手创作平台",
+        onSelect: () => actions?.chooseRelogin?.(acc.id, acc.platform, acc.display_name, "creator"),
+      });
+    }
     if (acc.platform === "douyin") {
       items.push({
         key: "douyin-cli-auth",

@@ -454,7 +454,7 @@ function _uiKey(e) {
   if (e.isComposing || e.defaultPrevented) return;
   if (e.key === "Escape") uiModalCancel();
   else if (e.key === "Enter" && document.activeElement
-      && !["TEXTAREA", "BUTTON"].includes(document.activeElement.tagName)) uiModalOk();
+      && !["TEXTAREA", "BUTTON"].includes(document.activeElement.tagName)) $("ui-ok").click();
 }
 function uiModalCancel() { _uiClose(_uiCancelVal); }
 function uiEditorError(message, fieldId = "") {
@@ -504,7 +504,7 @@ async function uiModalOk() {
 function _uiOpen(title, hint, { okText = "确定", danger = false, wide = false, submit = null, icon = "i-edit", busyText = "保存中", noticeText = undefined, hideCancel = false } = {}) {
   const previousExtraAction = $("ui-extra-action");
   if (previousExtraAction) previousExtraAction.remove();
-  $("ui-remote-scan")?.remove();
+  $("ui-local-scan")?.remove();
   const cancelBtn = document.querySelector("#ui-actions > .ghost");
   if (cancelBtn) cancelBtn.hidden = !!hideCancel;
   $("ui-title").textContent = title || "";
@@ -514,6 +514,8 @@ function _uiOpen(title, hint, { okText = "确定", danger = false, wide = false,
   _uiSubmit = submit; _uiBusy = false; _uiBusyText = busyText || "保存中";
   uiEditorNotice(noticeText !== undefined ? noticeText : (submit ? "更改仅在保存后生效" : ""));
   const ok = $("ui-ok");
+  ok.onclick = uiModalOk;
+  ok.disabled = false;
   ok.innerHTML = `<svg aria-hidden="true"><use href="#${danger ? "i-trash" : "i-check"}"/></svg>` + esc(okText);
   ok.classList.toggle("danger", !!danger);
   ok.style.cssText = "flex:0 0 auto";
@@ -3868,9 +3870,6 @@ async function choosePreLoginBrowserBackend({ platform = "" } = {}) {
   try {
     catalog = await api("/api/browser-backends");
     preLoginBrowserCatalog = catalog;
-    if (remoteScope && !capabilities[pf]?.some(scope => remoteScope === "auto" || scope === remoteScope)) {
-      remoteScope = "";
-    }
   } catch (e) {
     toast("读取登录环境失败：" + e.message, "err");
     return null;
@@ -4325,6 +4324,9 @@ async function preparePreLoginEnvironment({ platform = PLATFORM, remoteScope = "
       remoteScope ? getRemoteLoginCapabilities() : {},
     ]);
     preLoginBrowserCatalog = catalog;
+    if (remoteScope && !capabilities[pf]?.some(scope => remoteScope === "auto" || scope === remoteScope)) {
+      remoteScope = "";
+    }
   } catch (e) {
     toast("读取登录环境失败：" + e.message, "err");
     return null;
@@ -4400,27 +4402,29 @@ async function preparePreLoginEnvironment({ platform = PLATFORM, remoteScope = "
     const compatNoteEl = $("pl-compat-note");
     const adsSection = $("pl-adspower-section");
     const proxySection = $("pl-proxy-section");
-    const remoteButton = remoteScope ? document.createElement("button") : null;
+    const okButton = $("ui-ok");
+    const localButton = remoteScope ? document.createElement("button") : null;
     const remoteStatus = $("pl-remote-status");
     const remoteLink = $("pl-remote-link");
     const remoteField = $("pl-remote-url");
-    if (remoteButton) {
-      remoteButton.id = "ui-remote-scan";
-      remoteButton.className = "ghost";
-      remoteButton.type = "button";
-      remoteButton.textContent = "远程扫码登录";
-      remoteButton.onclick = async () => {
-        if (_uiBusy || inviteActive || effectiveFor(backendSel.value) === "adspower") return;
-        inviteWindow = prepareRemoteLoginTab();
-        inviteRequested = true;
-        try { await uiModalOk(); }
-        finally {
-          inviteRequested = false;
-          inviteWindow?.close();
-          inviteWindow = null;
-          remoteButton.disabled = inviteActive || effectiveFor(backendSel.value) === "adspower";
-        }
-      };
+    const submitLogin = async useRemote => {
+      if (_uiBusy || inviteActive) return;
+      inviteRequested = useRemote;
+      inviteWindow = useRemote ? prepareRemoteLoginTab() : null;
+      try { await uiModalOk(); }
+      finally {
+        inviteRequested = false;
+        inviteWindow?.close();
+        inviteWindow = null;
+        if (localButton.isConnected) syncOkLabel();
+      }
+    };
+    if (localButton) {
+      localButton.id = "ui-local-scan";
+      localButton.className = "ghost";
+      localButton.type = "button";
+      localButton.textContent = "本机扫码登录";
+      localButton.onclick = () => submitLogin(false);
       $("pl-remote-copy").onclick = () => copyRemoteCreatorLogin(remoteField);
     }
 
@@ -4444,8 +4448,10 @@ async function preparePreLoginEnvironment({ platform = PLATFORM, remoteScope = "
       const eff = effectiveFor(backendSel.value);
       const isFp = eff === "fingerprint_chromium";
       const isAds = eff === "adspower";
-      if (remoteButton) {
-        remoteButton.disabled = isAds || inviteActive;
+      if (localButton) {
+        localButton.hidden = isAds;
+        localButton.disabled = inviteActive;
+        if (!_uiBusy) okButton.disabled = inviteActive;
         if (!inviteActive && !remoteStatus.textContent) {
           remoteStatus.hidden = !isAds;
           remoteStatus.textContent = isAds ? "AdsPower 环境请使用本机扫码。" : "";
@@ -4475,7 +4481,7 @@ async function preparePreLoginEnvironment({ platform = PLATFORM, remoteScope = "
       if (okBtn && !_uiBusy) {
         const nextTxt = (isFp && fpMode === "custom")
           ? "下一步：配置指纹"
-          : (isAds ? "启动 AdsPower 并登录" : remoteScope ? "本机扫码登录" : "开始扫码登录");
+          : (isAds ? "启动 AdsPower 并登录" : remoteScope ? "远程扫码登录" : "开始扫码登录");
         okBtn.innerHTML = `<svg aria-hidden="true"><use href="#${(isFp && fpMode === "custom") ? "i-fingerprint" : "i-qr"}"/></svg>${esc(nextTxt)}`;
       }
     };
@@ -4522,7 +4528,7 @@ async function preparePreLoginEnvironment({ platform = PLATFORM, remoteScope = "
     _uiOpen(
       `配置扫码登录环境 · ${pfName}`,
       remoteScope
-        ? "配置本次登录使用的浏览器和代理，然后选择本机或远程扫码登录。"
+        ? "配置本次登录使用的浏览器和代理。远程扫码会在新标签页打开。"
         : domestic
         ? "一次确认浏览器内核与独立代理即可直接弹出扫码窗口。"
         : "海外平台建议绑定境外独立代理，确认后直接打开独立登录窗口。",
@@ -4560,7 +4566,7 @@ async function preparePreLoginEnvironment({ platform = PLATFORM, remoteScope = "
             remoteLink.hidden = true;
           };
           inviteActive = true;
-          remoteButton.disabled = true;
+          localButton.disabled = true;
           remoteStatus.hidden = false;
           remoteStatus.textContent = "正在打开平台登录页…";
           runRemoteLogin({
@@ -4576,14 +4582,17 @@ async function preparePreLoginEnvironment({ platform = PLATFORM, remoteScope = "
             hideLink,
           }).finally(() => {
             inviteActive = false;
-            if (remoteButton.isConnected) remoteButton.disabled = effectiveFor(backendSel.value) === "adspower";
+            if (localButton.isConnected) syncOkLabel();
             hideLink();
           });
           return false;
         },
       },
     );
-    if (remoteButton) $("ui-ok").after(remoteButton);
+    if (localButton) {
+      okButton.before(localButton);
+      okButton.onclick = () => submitLogin(effectiveFor(backendSel.value) !== "adspower");
+    }
     syncOkLabel();
   });
 
@@ -4731,17 +4740,22 @@ function startRemoteCreatorLogin(platform, accountId = null, label = "", scope =
       ? "选择本机扫码，或在新标签页打开远程扫码页面。"
       : "选择在本机扫码，或生成远程邀请发给账号本人。";
   }
-  if (!dialog.open) dialog.showModal();
+  if (!dialog.open) {
+    dialog.showModal();
+    $("remote-login-generate").focus();
+  }
 }
 
 async function startSelectedLocalLogin() {
   if (remoteLogin.pending) return;
   $("remote-login-dialog").close();
-  const { platform, accountId, scope } = remoteLogin;
+  const { platform, accountId, scope, environment } = remoteLogin;
   await remoteLoginCleanup;
   if (accountId !== null) return relogin(accountId, scope);
-  if (platform === "shipinhao") return startChannelsLogin();
-  return scope === "read" ? startXhsLogin() : startXhsCreatorLogin();
+  if (platform === "shipinhao") return startChannelsLogin(environment);
+  if (platform === "douyin") return startCreatorLogin(environment);
+  if (platform === "kuaishou") return scope === "creator" ? startKsCreatorLogin(environment) : startKsLogin(environment);
+  return scope === "read" ? startXhsLogin(environment) : startXhsCreatorLogin(environment);
 }
 
 function startSelectedRemoteLogin() {
@@ -4899,8 +4913,8 @@ async function copyRemoteCreatorLogin(field = $("remote-login-url")) {
 }
 
 // ─── 创作者登录(自有账号评论模式用) ───
-async function startCreatorLogin() {
-  const session = await preparePreLoginEnvironment({ platform: "douyin" });
+async function startCreatorLogin(environment = null) {
+  const session = environment || await preparePreLoginEnvironment({ platform: "douyin", remoteScope: "creator" });
   if (!session) return;
   const { browserBackend, proxy, fingerprint } = session;
   $("cookiebox").style.display = "none";
@@ -4914,8 +4928,8 @@ async function startCreatorLogin() {
 }
 
 // ─── 小红书扫码登录 ───
-async function startXhsLogin() {
-  const session = await preparePreLoginEnvironment({ platform: "xhs", remoteScope: "read" });
+async function startXhsLogin(environment = null) {
+  const session = environment || await preparePreLoginEnvironment({ platform: "xhs", remoteScope: "read" });
   if (!session) return;
   const { browserBackend, proxy, fingerprint } = session;
   $("cookiebox").style.display = "none";
@@ -4936,8 +4950,8 @@ async function startXhsLogin() {
 }
 
 // ─── 小红书创作者登录(发布用) ───
-async function startXhsCreatorLogin() {
-  const session = await preparePreLoginEnvironment({ platform: "xhs", remoteScope: "creator" });
+async function startXhsCreatorLogin(environment = null) {
+  const session = environment || await preparePreLoginEnvironment({ platform: "xhs", remoteScope: "creator" });
   if (!session) return;
   const { browserBackend, proxy, fingerprint } = session;
   $("cookiebox").style.display = "none";
@@ -4956,8 +4970,8 @@ async function startXhsCreatorLogin() {
 }
 
 // ─── 快手扫码登录 ───
-async function startKsLogin() {
-  const session = await preparePreLoginEnvironment({ platform: "kuaishou" });
+async function startKsLogin(environment = null) {
+  const session = environment || await preparePreLoginEnvironment({ platform: "kuaishou", remoteScope: "read" });
   if (!session) return;
   const { browserBackend, proxy, fingerprint } = session;
   $("cookiebox").style.display = "none";
@@ -4971,8 +4985,8 @@ async function startKsLogin() {
 }
 
 // ─── 快手创作者登录(发布用) ───
-async function startKsCreatorLogin() {
-  const session = await preparePreLoginEnvironment({ platform: "kuaishou" });
+async function startKsCreatorLogin(environment = null) {
+  const session = environment || await preparePreLoginEnvironment({ platform: "kuaishou", remoteScope: "creator" });
   if (!session) return;
   const { browserBackend, proxy, fingerprint } = session;
   $("cookiebox").style.display = "none";
@@ -4986,8 +5000,8 @@ async function startKsCreatorLogin() {
 }
 
 // ─── 视频号扫码登录(读取/发布共用,微信扫码) ───
-async function startChannelsLogin() {
-  const session = await preparePreLoginEnvironment({ platform: "shipinhao", remoteScope: "auto" });
+async function startChannelsLogin(environment = null) {
+  const session = environment || await preparePreLoginEnvironment({ platform: "shipinhao", remoteScope: "auto" });
   if (!session) return;
   const { browserBackend, proxy, fingerprint } = session;
   $("cookiebox").style.display = "none";
@@ -5851,7 +5865,7 @@ async function refreshAccounts({ quiet = false } = {}) {
       : (a.status === "invalid"
           ? `<button class="sm warning-action" onclick="chooseAccountRelogin(${a.id})">重新登录</button>`
           : `<button class="ghost sm" onclick="chooseAccountRelogin(${a.id})" title="${isXhs ? "重新扫码登录当前授权" : "重新扫码登录"}">重新登录</button>`);
-    const creatorLoginButton = isXhs && !a.has_creator
+    const creatorLoginButton = (isXhs || a.platform === "douyin") && !a.has_creator
       ? `<button class="ghost sm" onclick="chooseAccountRelogin(${a.id},'creator')">补创作登录</button>` : "";
     const accountStatusLabel = a.status === "invalid"
       ? "登录失效" : (isXhs && !a.has_read_login && a.has_creator ? "创作登录正常" : "正常");
@@ -7792,7 +7806,7 @@ function workCard(w) {
       <div class="ncard-foot">
         <span class="metric like">${ic("i-heart")}${fmtNum(w.like_count)}</span>
         <span class="metric">${ic("i-msg")}${fmtNum(w.comment_count)}</span>
-        ${w.play_count ? `<span class="metric">${ic("i-play")}${fmtNum(w.play_count)}</span>` : ""}
+        ${w.play_count != null && (w.platform === "douyin" || w.play_count) ? `<span class="metric">${ic("i-play")}${fmtNum(w.play_count)}</span>` : ""}
         <span class="like">${fmtTime(w.create_time)}</span>
       </div>
       <div class="ncard-actions">
@@ -10300,10 +10314,14 @@ async function testProxy(id) {
 }
 async function chooseAccountRelogin(id, scope = "auto", platform, label) {
   const account = findAnyAccount(id);
+  const accountPlatform = account?.platform || platform;
   const capabilities = await getRemoteLoginCapabilities();
-  const scopes = capabilities[account?.platform || platform];
-  if (scopes?.length && account?.browser_backend !== "adspower") {
-    return startRemoteCreatorLogin(account?.platform || platform, id,
+  const scopes = capabilities[accountPlatform];
+  const effectiveScope = accountPlatform === "douyin" && scope === "auto" && account
+    ? (account.has_creator_storage ? "creator" : "read") : scope;
+  if ((effectiveScope === "auto" ? scopes?.length : scopes?.includes(effectiveScope))
+      && account?.browser_backend !== "adspower") {
+    return startRemoteCreatorLogin(accountPlatform, id,
       label || account?.alias || account?.nickname || `账号 #${id}`, scope);
   }
   return relogin(id, scope);
@@ -10398,7 +10416,7 @@ function transportRoute(platform, operation) {
   return TRANSPORT_MATRIX?.rows?.find(row => row.platform === platform && row.operation === operation) || null;
 }
 function transportSourceSuffix(source) {
-  const labels = { api: "API 直连", web_api: "API 直连", open_cli: "官方 CLI", browser: "浏览器",
+  const labels = { api: "API 直连", web_api: "API 直连", open_cli: "官方 CLI", creator: "创作者中心", browser: "浏览器",
     browser_fallback: "浏览器回退", api_browser_context: "浏览器上下文 API" };
   return labels[source] ? ` · ${labels[source]}` : "";
 }

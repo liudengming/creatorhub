@@ -12,6 +12,7 @@ from sqlalchemy import func
 from sqlmodel import select
 
 from app.services.account_works import AccountWorkWriter
+from app.work_snapshots import douyin_work_is_private
 from app.db import get_session
 from app.models import (
     AccountStatSnapshot,
@@ -607,6 +608,7 @@ def evaluate_and_persist_samples(
     now: datetime | None = None,
     source: str = "",
     partial_warning: str = "",
+    analytics_warning: str = "",
 ) -> dict[str, Any]:
     """落库有效快照、计算真实间隔增量/增速并评估预警规则。
 
@@ -876,6 +878,7 @@ def evaluate_and_persist_samples(
                     and tracked.publish_time
                     and cleaned_vals.get("play_count") == 0
                     and not tracked.zero_play_alerted
+                    and not (watch.platform == "douyin" and douyin_work_is_private(sample.raw_json))
                 ):
                     age_h = (now_ts - int(tracked.publish_time)) / 3600.0
                     if age_h >= zero_play_hours:
@@ -1133,10 +1136,10 @@ def evaluate_and_persist_samples(
                 )
             if acc_obj is not None:
                 snap_day.follower_count = acc_obj.follower_count or snap_day.follower_count
-                snap_day.aweme_count = max(acc_obj.aweme_count or 0, len(existing_aw), snap_day.aweme_count)
-            snap_day.total_like = sum(int(w.like_count or 0) for w in existing_aw.values())
-            snap_day.total_comment = sum(int(w.comment_count or 0) for w in existing_aw.values())
-            snap_day.total_play = sum(int(w.play_count or 0) for w in existing_aw.values())
+                snap_day.aweme_count = max(acc_obj.aweme_count or 0, len(writer.rows), snap_day.aweme_count)
+            snap_day.total_like = sum(int(w.like_count or 0) for w in writer.rows.values())
+            snap_day.total_comment = sum(int(w.comment_count or 0) for w in writer.rows.values())
+            snap_day.total_play = sum(int(w.play_count or 0) for w in writer.rows.values())
             s.add(snap_day)
 
         watch.tracked_work_count = tracked_count
@@ -1147,7 +1150,7 @@ def evaluate_and_persist_samples(
             watch.last_error = f"部分同步：{partial_warning}"[:400]
         else:
             watch.last_success_at = now
-            watch.last_error = ""
+            watch.last_error = analytics_warning[:400]
             watch.consecutive_failures = 0
         watch.updated_at = now
         s.add(watch)

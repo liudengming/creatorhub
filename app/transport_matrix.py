@@ -25,7 +25,7 @@ TRANSPORT_SPECS: tuple[dict[str, Any], ...] = (
      "wire_protocol": "HTTPS JSON / WebSocket protobuf"},
     {"platform": "douyin", "operation": "account_works", "label": "本账号作品同步",
      "setting": "douyin_read_mode", "api": True, "browser": True, "cli": True,
-     "note": "已启用并授权官方 CLI 时优先走官方 video list 同步本账号作品；未命中时回退网页 API/浏览器"},
+     "note": "可选择个人主页或创作者中心。自动选择时优先使用已绑定的创作者中心，其余账号沿用原有读取通道"},
     {"platform": "douyin", "operation": "share_download", "label": "通用链接下载详情",
      "setting": "douyin_read_mode", "api": True, "browser": True,
      "hybrid_order": "api_first",
@@ -485,12 +485,27 @@ def resolve_transport(cfg: Any, platform: str, operation: str,
             else:
                 reason = "已配置本机微信 Finder CDP 端点"
 
+    works_route = {}
+    if platform == "douyin" and operation == "account_works":
+        preference = _setting_value(cfg, "douyin_account_works_source", "auto")
+        use_creator = preference == "creator" or (
+            preference == "auto" and bool(getattr(account, "creator_storage_state", ""))
+        )
+        if use_creator:
+            effective = "browser"
+            reason = "通过抖音创作者中心浏览器读取本账号作品"
+        works_route = {
+            "works_source": "creator" if use_creator else "profile",
+            "allow_cli_for_works": preference == "auto" and not use_creator,
+        }
+
     fallback = (
         "browser_on_confirmed_failure" if effective == "hybrid" else "none")
     if effective == "hybrid" and spec.get("hybrid_order") == "browser_first":
         fallback = "api_on_inconclusive_browser_failure"
     return {
         **spec,
+        **works_route,
         "configured_mode": configured,
         "effective_mode": effective,
         "fallback": fallback,

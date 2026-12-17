@@ -659,10 +659,14 @@ async function testProxy(id) {
 }
 async function chooseAccountRelogin(id, scope = "auto", platform, label) {
   const account = findAnyAccount(id);
+  const accountPlatform = account?.platform || platform;
   const capabilities = await getRemoteLoginCapabilities();
-  const scopes = capabilities[account?.platform || platform];
-  if (scopes?.length && account?.browser_backend !== "adspower") {
-    return startRemoteCreatorLogin(account?.platform || platform, id,
+  const scopes = capabilities[accountPlatform];
+  const effectiveScope = accountPlatform === "douyin" && scope === "auto" && account
+    ? (account.has_creator_storage ? "creator" : "read") : scope;
+  if ((effectiveScope === "auto" ? scopes?.length : scopes?.includes(effectiveScope))
+      && account?.browser_backend !== "adspower") {
+    return startRemoteCreatorLogin(accountPlatform, id,
       label || account?.alias || account?.nickname || `账号 #${id}`, scope);
   }
   return relogin(id, scope);
@@ -757,7 +761,7 @@ function transportRoute(platform, operation) {
   return TRANSPORT_MATRIX?.rows?.find(row => row.platform === platform && row.operation === operation) || null;
 }
 function transportSourceSuffix(source) {
-  const labels = { api: "API 直连", web_api: "API 直连", open_cli: "官方 CLI", browser: "浏览器",
+  const labels = { api: "API 直连", web_api: "API 直连", open_cli: "官方 CLI", creator: "创作者中心", browser: "浏览器",
     browser_fallback: "浏览器回退", api_browser_context: "浏览器上下文 API" };
   return labels[source] ? ` · ${labels[source]}` : "";
 }

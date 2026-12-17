@@ -1192,7 +1192,7 @@
     flex:0 0 auto; margin-top:0; padding-top:14px;
     border-top:1px solid var(--line-soft); background:var(--surface);
   }
-  #uimodal #ui-actions:has(#ui-remote-scan) { justify-content:flex-end; }
+  #uimodal #ui-actions:has(#ui-local-scan) { justify-content:flex-end; }
   #uimodal .fp-edit-tabs {
     position:sticky; top:-2px; z-index:2; display:grid;
     grid-template-columns:1fr 1fr; gap:6px; margin:0 0 14px; padding:2px 0 8px;

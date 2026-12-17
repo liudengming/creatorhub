@@ -5,6 +5,18 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
+DOUYIN_CREATOR_ANALYTICS = "creator_analytics"
+
+
+def douyin_creator_analytics(work: Mapping[str, Any]) -> dict:
+    analytics = work.get(DOUYIN_CREATOR_ANALYTICS)
+    return analytics if isinstance(analytics, dict) else {}
+
+
+def douyin_work_is_private(snapshot: str) -> bool:
+    status = read_work_snapshot(snapshot).get("status")
+    return isinstance(status, dict) and status.get("private_status") in (1, "1")
+
 
 def channels_share_url(work: Mapping[str, Any]) -> str:
     link = normalize_channels_share_url(work.get("share_url"))
