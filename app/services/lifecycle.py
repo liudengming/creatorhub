@@ -269,17 +269,23 @@ async def lifespan(app: FastAPI):
 
         webhook_log = logging.getLogger("creatorhub.webhook")
 
-        async def webhook_delivery_loop():
+        async def webhook_delivery_loop(*, data_events: bool):
             while True:
                 try:
-                    await dispatch_pending(20)
+                    await dispatch_pending(20, data_events=data_events)
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
-                    webhook_log.warning("事件投递循环异常: %r", exc)
+                    webhook_log.warning("事件投递循环异常 data_events=%s: %r", data_events, exc)
                 await asyncio.sleep(15)
 
-        app_runtime._webhook_delivery_task = asyncio.create_task(webhook_delivery_loop())
+        async def run_webhook_delivery():
+            await asyncio.gather(
+                webhook_delivery_loop(data_events=False),
+                webhook_delivery_loop(data_events=True),
+            )
+
+        app_runtime._webhook_delivery_task = asyncio.create_task(run_webhook_delivery())
 
         summary_parts = [
             f"backend={app_runtime.cfg.engine.browser_backend}",

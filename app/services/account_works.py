@@ -6,6 +6,7 @@ from typing import Any
 from sqlalchemy import false, update
 from sqlmodel import Session, select
 
+from app.services.account_work_events import AccountWorkEvents
 from app.models import AccountWork
 from app.work_snapshots import (
     DOUYIN_CREATOR_ANALYTICS,
@@ -32,6 +33,7 @@ class AccountWorkWriter:
         # contain duplicate items, so introducing a unique index here would
         # require migrating references to those rows.
         session.exec(update(AccountWork).where(false()).values(fetched_at=fetched_at))
+        self.events = AccountWorkEvents(session, fetched_at)
         self.rows = {}
         for row in session.exec(select(AccountWork).where(
                 AccountWork.account_id == account_id).order_by(AccountWork.id)):
@@ -41,6 +43,7 @@ class AccountWorkWriter:
         item_id = item["item_id"]
         row = self.rows.get(item_id)
         created = row is None
+        previous_data = self.events.snapshot(row)
         if created:
             row = AccountWork(platform=self.platform, account_id=self.account_id, item_id=item_id,
                               media_type=media_type_on_insert)
@@ -68,4 +71,8 @@ class AccountWorkWriter:
                 setattr(row, key, value)
         row.fetched_at = self.fetched_at
         self.session.add(row)
+        self.events.record_change(row, previous_data, created=created)
         return row, created
+
+    def flush_events(self) -> None:
+        self.events.flush()

@@ -1106,6 +1106,7 @@ def evaluate_and_persist_samples(
         tracked_count = sum(1 for tracked in existing_tracked.values() if tracked.active_in_scope)
 
         # 二期联动：本账号增长采集顺带刷新 AccountWork 与当日 AccountStatSnapshot，避免与作品健康重复抓取
+        writer = None
         if own_work_sync_rows and watch.account_id:
             acc_id = int(watch.account_id)
             writer = AccountWorkWriter(s, acc_id, watch.platform, now)
@@ -1162,6 +1163,8 @@ def evaluate_and_persist_samples(
             watch.consecutive_failures = 0
         watch.updated_at = now
         s.add(watch)
+        if writer is not None:
+            writer.flush_events()
         s.commit()
 
         channel_ids: list[int] = []

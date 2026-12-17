@@ -393,6 +393,7 @@ async def sync_account_works(account_id: int, async_mode: bool = False):
                 snap.total_comment = sum(int(x.comment_count or 0) for x in all_works)
                 snap.total_play = sum(int(x.play_count or 0) for x in all_works)
                 s.add(snap)
+            writer.flush_events()
             s.commit()
         thumb_cache.schedule_thumb_prewarm(
             [str(w.get("cover_url") or "") for w in items],

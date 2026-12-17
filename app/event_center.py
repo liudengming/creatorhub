@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timezone
 from fnmatch import fnmatchcase
 import hashlib
 import hmac
@@ -10,15 +10,17 @@ import json
 import re
 import time
 from typing import Any
+from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlmodel import select
+from sqlmodel import Session, select
 
 from .db import get_session
 from .models import WebhookEvent, WebhookSubscription
 
 MASK = "********"
 MAX_WEBHOOK_EVENTS = 500
+ACCOUNT_WORK_UPSERTED = "data.account_work.upserted"
 _HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _RESERVED_HEADERS = {
     "host",
@@ -35,6 +37,7 @@ WEBHOOK_EVENTS: tuple[dict[str, str], ...] = (
     {"key": "publish.completed", "label": "发布成功 / 存草稿", "group": "发布与作品", "desc": "作品发布完成或保存至平台草稿箱"},
     {"key": "publish.failed", "label": "发布失败 / 待核对", "group": "发布与作品", "desc": "发布失败或结果需人工核对"},
     {"key": "work.health_alert", "label": "作品异常 / 0播告警", "group": "发布与作品", "desc": "作品状态异常、违规或持续 0 播告警"},
+    {"key": ACCOUNT_WORK_UPSERTED, "label": "绑定账号作品同步", "group": "数据同步", "desc": "绑定账号作品新增或对外字段变化，需要显式订阅"},
     {"key": "work.growth_alert", "label": "作品增长预警", "group": "发布与作品", "desc": "作品播放量/点赞量达到设定阈值或出现增长激增"},
     {"key": "monitor.new_work", "label": "主页监控新作品", "group": "监控采集", "desc": "监控创作者主页发现新发布作品"},
     {"key": "monitor.new_comment", "label": "评论监控新评论", "group": "监控采集", "desc": "评论监控捕获到新评论"},
@@ -130,6 +133,9 @@ def _subscribed(subscription: WebhookSubscription, event_type: str) -> bool:
     if not patterns:
         return False
     et = (event_type or "").strip()
+    # Data integrations opt in to each dataset. Existing alert subscriptions may use "*".
+    if et.startswith("data."):
+        return et in patterns
     for pat in patterns:
         if pat == "*" or pat == et:
             return True
@@ -147,10 +153,12 @@ def _redact_webhook_text(text: str, secret: str, headers: dict[str, str]) -> str
     return result[:600]
 
 
-def _prune_old_events(session) -> None:
+def _prune_old_events(session: Session, *, data_events: bool = False) -> None:
+    is_data_event = WebhookEvent.event_type.startswith("data.")
     overflow = session.exec(
         select(WebhookEvent.id)
         .where(WebhookEvent.status.in_(["delivered", "skipped"]))
+        .where(is_data_event if data_events else ~is_data_event)
         .order_by(WebhookEvent.id.desc())
         .offset(MAX_WEBHOOK_EVENTS)
         .limit(100)
@@ -161,6 +169,63 @@ def _prune_old_events(session) -> None:
             if stale is not None:
                 session.delete(stale)
         session.commit()
+
+
+def has_webhook_subscribers(session: Session, event_type: str) -> bool:
+    enabled = session.exec(
+        select(WebhookSubscription).where(WebhookSubscription.enabled == True)  # noqa: E712
+    )
+    return any(_subscribed(sub, event_type) for sub in enabled)
+
+
+def enqueue_event(
+    session: Session,
+    event_type: str,
+    payload: dict,
+    *,
+    aggregate_type: str = "",
+    aggregate_id: str = "",
+) -> WebhookEvent:
+    """Append a webhook event to the caller's transaction."""
+    event = WebhookEvent(
+        event_type=event_type,
+        aggregate_type=str(aggregate_type or "").strip(),
+        aggregate_id=str(aggregate_id or "").strip(),
+        payload_json=json.dumps(payload or {}, ensure_ascii=False, separators=(",", ":")),
+    )
+    session.add(event)
+    return event
+
+
+def enqueue_data_event(
+    session: Session,
+    event_type: str,
+    *,
+    data_type: str,
+    aggregate_id: str,
+    operation: str,
+    change: str,
+    observed_at: datetime,
+    record: dict,
+    schema_version: int = 1,
+) -> WebhookEvent:
+    """Publish a versioned data record without committing the business transaction."""
+    if observed_at.tzinfo is None:
+        observed_at = observed_at.replace(tzinfo=timezone.utc)
+    return enqueue_event(
+        session, event_type,
+        {
+            "schema_version": schema_version,
+            "event_id": str(uuid4()),
+            "data_type": data_type,
+            "operation": operation,
+            "change": change,
+            "observed_at": observed_at.astimezone(timezone.utc).isoformat(),
+            "record": record,
+        },
+        aggregate_type=data_type,
+        aggregate_id=aggregate_id,
+    )
 
 
 def emit_event(
@@ -175,19 +240,11 @@ def emit_event(
     if not clean_type:
         return 0
     with get_session() as session:
-        if only_if_subscribed:
-            enabled_subs = session.exec(
-                select(WebhookSubscription).where(WebhookSubscription.enabled == True)  # noqa: E712
-            ).all()
-            if not any(_subscribed(sub, clean_type) for sub in enabled_subs):
-                return 0
-        event = WebhookEvent(
-            event_type=clean_type,
-            aggregate_type=str(aggregate_type or "").strip(),
-            aggregate_id=str(aggregate_id or "").strip(),
-            payload_json=json.dumps(payload or {}, ensure_ascii=False, separators=(",", ":")),
+        if only_if_subscribed and not has_webhook_subscribers(session, clean_type):
+            return 0
+        event = enqueue_event(
+            session, clean_type, payload, aggregate_type=aggregate_type, aggregate_id=aggregate_id,
         )
-        session.add(event)
         session.commit()
         session.refresh(event)
         event_id = int(event.id)
@@ -414,13 +471,22 @@ async def dispatch_event(event_id: int) -> dict:
         }
 
 
-async def dispatch_pending(limit: int = 20) -> list[dict]:
+async def dispatch_pending(limit: int = 20, *, data_events: bool | None = None) -> list[dict]:
+    stmt = (
+        select(WebhookEvent.id)
+        .where(WebhookEvent.status.in_(["pending", "partial", "failed"]))
+        .where(WebhookEvent.attempts < 5)
+    )
+    if data_events is not None:
+        is_data_event = WebhookEvent.event_type.startswith("data.")
+        stmt = stmt.where(is_data_event if data_events else ~is_data_event)
     with get_session() as session:
         ids = list(session.exec(
-            select(WebhookEvent.id)
-            .where(WebhookEvent.status.in_(["pending", "partial", "failed"]))
-            .where(WebhookEvent.attempts < 5)
-            .order_by(WebhookEvent.created_at)
+            stmt.order_by(WebhookEvent.created_at, WebhookEvent.id)
             .limit(max(1, min(int(limit or 20), 100)))
         ).all())
-    return [await dispatch_event(int(event_id)) for event_id in ids]
+    results = [await dispatch_event(int(event_id)) for event_id in ids]
+    if results and data_events is not False:
+        with get_session() as session:
+            _prune_old_events(session, data_events=True)
+    return results

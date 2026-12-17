@@ -1866,6 +1866,7 @@ class HealthProbeMixin:
                         rec.zero_play_alerted = True
                 s.add(rec)
             acc_proxy = (acc.proxy or "") if acc else ""
+            writer.flush_events()
             s.commit()
         thumb_cache.schedule_thumb_prewarm(
             [str(w.get("cover_url") or "") for w in items],

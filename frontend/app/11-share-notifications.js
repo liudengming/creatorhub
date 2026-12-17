@@ -1560,6 +1560,7 @@ async function clearNotificationHistory() {
 
 // ─── Webhook 事件中心（签名回调 / 通配符订阅 / 自定义请求头 / 连通性测试 / 载荷检视）───
 const WH_EVENT_META = [
+  { key: "data.account_work.upserted", label: "绑定账号作品同步", group: "数据同步", explicit: true },
   { key: "account.operation", label: "账号执行日志", group: "账号与风控" },
   { key: "account.invalid", label: "账号登录失效", group: "账号与风控" },
   { key: "publish.completed", label: "发布成功 / 草稿", group: "发布与作品" },
@@ -1823,14 +1824,14 @@ function addWebhookHeaderRow(key = "", val = "", preserved = false) {
 function renderWebhookEventsPicker(eventTypes = ["*"]) {
   const list = Array.isArray(eventTypes) && eventTypes.length ? eventTypes : ["*"];
   const isAll = list.includes("*");
-  const selected = new Set(isAll ? WH_EVENT_META.map(e => e.key) : list.filter(k => WH_KNOWN_EVENT_KEYS.has(k)));
+  const selected = new Set(isAll ? WH_EVENT_META.filter(e => !e.explicit).map(e => e.key) : list.filter(k => WH_KNOWN_EVENT_KEYS.has(k)));
   const customPatterns = isAll ? [] : list.filter(k => k !== "*" && !WH_KNOWN_EVENT_KEYS.has(k));
   const groups = [...new Set(WH_EVENT_META.map(e => e.group))];
   return `
     <div class="n-events-panel" id="whm-events-panel">
       <label class="switch-row n-events-all-row">
         <input type="checkbox" id="whm-ev-all" ${isAll ? "checked" : ""} onchange="$('whm-ev-custom').hidden = this.checked">
-        <span class="switch-copy"><b>订阅全部业务事件 (*)</b><span>关闭后可按模块勾选具体事件，或填写通配符（如 <code>live.*</code>、<code>publish.*</code>）</span></span>
+        <span class="switch-copy"><b>订阅全部业务事件 (*)</b><span>数据同步需要关闭此项后单独勾选。其他事件支持通配符（如 <code>live.*</code>、<code>publish.*</code>）</span></span>
       </label>
       <div class="n-events-custom" id="whm-ev-custom" ${isAll ? "hidden" : ""}>
         <div class="n-events-preset-bar">
@@ -1838,7 +1839,8 @@ function renderWebhookEventsPicker(eventTypes = ["*"]) {
           <button type="button" class="ghost sm" onclick="applyWebhookEventPreset('alerts')">核心异常告警</button>
           <button type="button" class="ghost sm" onclick="applyWebhookEventPreset('publish')">发布与监控</button>
           <button type="button" class="ghost sm" onclick="applyWebhookEventPreset('crm')">直播与社群</button>
-          <button type="button" class="ghost sm" onclick="applyWebhookEventPreset('all')">全选</button>
+          <button type="button" class="ghost sm" onclick="applyWebhookEventPreset('accountWork')">仅绑定账号作品</button>
+          <button type="button" class="ghost sm" onclick="applyWebhookEventPreset('all')">全选业务事件</button>
         </div>
         ${groups.map(group => `
           <div class="wh-ev-group">
@@ -1864,7 +1866,8 @@ function applyWebhookEventPreset(preset) {
     alerts: ["account.invalid", "publish.failed", "work.health_alert", "work.growth_alert"],
     publish: ["publish.completed", "publish.failed", "monitor.new_work", "monitor.new_comment", "monitor.new_danmaku"],
     crm: ["live.lead.created", "live.lead.updated", "group.members.changed"],
-    all: WH_EVENT_META.map(e => e.key),
+    accountWork: ["data.account_work.upserted"],
+    all: WH_EVENT_META.filter(e => !e.explicit).map(e => e.key),
   };
   const wanted = new Set(presets[preset] || []);
   const box = $("whm-ev-custom");
