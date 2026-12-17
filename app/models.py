@@ -403,6 +403,12 @@ class CommentWatch(SQLModel, table=True):
     recent_works: int = 0          # 账号型监控检查最近 N 个作品；0=全局默认
     recent_days: int = 0           # 账号型监控只检查最近 N 天；0=全局默认
     max_scrolls: int = 0           # 单个评论区抓取深度；0=全局默认
+    baseline_only: bool = False             # 首扫仅建立基线（不入库历史旧评论，只收后续新增）
+    max_comment_age_minutes: int = 0        # 仅保留最近 N 分钟内的评论；0=不限
+    comment_scope: str = "all"              # all | top_only(仅主评论) | reply_only(仅二级回复)
+    exclude_author_self: bool = False       # 是否排除作品作者本人的评论
+    include_keywords: str = "[]"            # JSON 字符串数组，任一命中保留
+    exclude_keywords: str = "[]"            # JSON 字符串数组，任一命中排除
     notify_enabled: bool = True             # 有新评论时是否推送通知
     notify_channel_ids_json: str = "[]"     # 空=所有订阅 new_comment 的已启用渠道；非空=指定渠道 ID 列表
     notify_payload_json: str = "{}"         # JSON 通知内容数据配置（标题前缀、条数、截断与字段）
@@ -411,6 +417,24 @@ class CommentWatch(SQLModel, table=True):
     last_error: str = ""
     comment_count: int = 0
     created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class CommentWatchWorkCursor(SQLModel, table=True):
+    """评论监控作品级去重游标与水位线（与评论记录解耦，删记录不破坏去重且支持评论数增量跳过）。"""
+    __table_args__ = (
+        Index("ux_comment_watch_work_cursor", "watch_id", "aweme_id", unique=True),
+    )
+    id: Optional[int] = Field(default=None, primary_key=True)
+    watch_id: int = Field(index=True)
+    platform: str = Field(default="douyin", index=True)
+    aweme_id: str = Field(default="", index=True)
+    max_comment_time: int = 0               # 已处理评论的最大发表时间戳(unix 秒)
+    seen_ids_json: str = "[]"               # 最近已见 comment_id 滑动窗口(JSON 列表)
+    last_comment_count: Optional[int] = None  # 上次作品列表读取到的精确评论总数(None=未知/非精确)
+    scans_since_full: int = 0               # 连续按评论数无变化跳过的轮次(用于周期性兜底全检)
+    baseline_established: bool = False      # 是否已完成首轮基线建立
+    last_checked_at: Optional[datetime] = None
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
 
 
 class PublishTask(SQLModel, table=True):
@@ -1102,114 +1126,6 @@ class TranscriptBatchJob(SQLModel, table=True):
     created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
     started_at: Optional[datetime] = None
     finished_at: Optional[datetime] = None
-
-
-class RemixProject(SQLModel, table=True):
-    """视频二创蓝图工程表（保存可反复微调的 RemixSpec v1 草稿与最新产物快照）。"""
-    __table_args__ = (
-        Index("ix_remixproject_source_lookup", "source_kind", "source_id", "id"),
-    )
-
-    id: Optional[int] = Field(default=None, primary_key=True)
-    title: str = Field(default="", index=True)
-    source_kind: str = Field(default="monitor", index=True)  # monitor | collection | own | share | local | multi
-    source_id: Optional[int] = Field(default=None, index=True)
-    transcript_id: Optional[int] = Field(default=None, index=True)
-    platform: str = Field(default="douyin", index=True)
-    target_platform: str = Field(default="douyin", index=True)
-    recipe_id: str = "vertical_title_frame"
-    brand_kit_id: str = "default"
-    spec_json: str = "{}"
-    spec_hash: str = Field(default="", index=True)
-    canvas_graph_json: str = "{}"
-    cover_preview_path: str = ""
-    last_output_path: str = ""
-    last_output_kind: str = ""                               # video | carousel | jianying_draft
-    created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
-
-
-class RemixJob(SQLModel, table=True):
-    """视频二创渲染、剪映导出、矩阵多号变体与 AI 导演异步任务表。"""
-    id: Optional[int] = Field(default=None, primary_key=True)
-    project_id: int = Field(default=0, index=True)
-    job_kind: str = Field(default="render_video", index=True)  # render_video | render_preview | render_carousel | export_jianying | render_variants | ai_direct
-    status: str = Field(default="queued", index=True)          # queued | preparing | synthesizing | rendering | completed | failed | canceled
-    progress_pct: float = 0.0
-    stage_label: str = ""
-    spec_snapshot_json: str = "{}"
-    output_paths_json: str = "[]"
-    cover_path: str = ""
-    duration_seconds: float = 0.0
-    file_size_bytes: int = 0
-    encoder_used: str = ""
-    usage_json: str = "{}"
-    error: str = ""
-    created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
-    started_at: Optional[datetime] = None
-    finished_at: Optional[datetime] = None
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
-
-
-class RemixGenTask(SQLModel, table=True):
-    """AI 生图 / 生视频（即梦 / 可灵 / MiniMax H3 / 聚合中转）异步任务与抽卡版本表。"""
-    __table_args__ = (
-        Index("ix_remixgentask_proj_scene", "project_id", "scene_id", "id"),
-        Index("ix_remixgentask_proj_node", "project_id", "node_id", "id"),
-    )
-
-    id: Optional[int] = Field(default=None, primary_key=True)
-    project_id: int = Field(default=0, index=True)
-    scene_id: str = Field(default="", index=True)
-    node_id: str = Field(default="", index=True)
-    kind: str = Field(default="video", index=True)             # video | image
-    provider_id: str = Field(default="", index=True)
-    provider_type: str = Field(default="minimax_h3", index=True)  # volcengine_ark | kling | minimax_h3 | openai_compatible
-    model: str = ""
-    mode: str = "t2v"                                          # t2v | i2v | first_last_frame | multimodal_ref | t2i | i2i
-    prompt: str = ""
-    negative_prompt: str = ""
-    aspect_ratio: str = "9:16"
-    duration_sec: int = 5
-    resolution: str = ""
-    generate_audio: bool = False
-    ref_inputs_json: str = "[]"
-    cache_key: str = Field(default="", index=True)
-    upstream_task_id: str = Field(default="", index=True)
-    upstream_poll_url: str = ""
-    status: str = Field(default="queued", index=True)          # queued | submitting | running | downloading | completed | failed | canceled
-    progress_pct: float = 0.0
-    stage_label: str = ""
-    output_path: str = ""
-    thumb_path: str = ""
-    tail_frame_path: str = ""
-    remote_url: str = ""
-    has_audio: bool = False
-    actual_duration_sec: float = 0.0
-    width: int = 0
-    height: int = 0
-    cached: bool = False
-    error: str = ""
-    usage_json: str = "{}"
-    created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
-    started_at: Optional[datetime] = None
-    finished_at: Optional[datetime] = None
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
-
-
-class RemixAsset(SQLModel, table=True):
-    """跨工程复用的角色定妆、产品主体、固定场景与画风资产库（图 + 锁定提示词 + 绑定音色）。"""
-    id: Optional[int] = Field(default=None, primary_key=True)
-    name: str = Field(default="", index=True)
-    kind: str = Field(default="character", index=True)          # character | product | scene | style
-    image_path: str = ""
-    extra_images_json: str = "[]"
-    prompt_dna: str = ""
-    voice_uri: str = ""
-    provider_model: str = ""
-    notes: str = ""
-    created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
 
 
 class GrowthWatchIdReservation(SQLModel, table=True):
