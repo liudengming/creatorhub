@@ -341,6 +341,20 @@ def update_health_check() -> int:
                 media_prep as transcript_media_prep,
                 pipeline as transcript_pipeline,
             )
+            from app.remix import (
+                compilers as remix_compilers,
+                config as remix_config,
+                director as remix_director,
+                mediagen as remix_mediagen,
+                overlay as remix_overlay,
+                pipeline as remix_pipeline,
+                probe as remix_probe,
+                replicate as remix_replicate,
+                schema as remix_schema,
+                subtitle as remix_subtitle,
+                toolkit as remix_toolkit,
+                tts as remix_tts,
+            )
             from app.agent import (
                 api as agent_api,
                 mcp_server as agent_mcp_server,
@@ -364,6 +378,7 @@ def update_health_check() -> int:
                 platform_tools as api_platform_tools,
                 progress as api_progress,
                 publishing as api_publishing,
+                remix as api_remix,
                 settings as api_settings,
                 share_downloads as api_share_downloads,
                 task_queue as api_task_queue,
@@ -412,7 +427,12 @@ def update_health_check() -> int:
             assert api_feed_collections.router and engine_feed_fetch.FEED_PLATFORM_SPECS and len(engine_feed_fetch.FEED_PLATFORM_SPECS) == 11 and engine_feed_watches.ingest_feed_items and engine_feed_downloads.FeedDownloadMixin and engine_feed_insights.compute_feed_insights and engine_feed_insights.work_signal_summary and reporting.build_feed_works_report and app_models.FeedCollectionTask and app_models.FeedWork and app_models.FeedDiscovery
             assert api_growth_watches.router and api_growth_watches.get_growth_capabilities and api_growth_watches.list_growth_watches and api_growth_watches.get_growth_health_summary and api_growth_watches.compare_work_growth_trends and api_growth_watches.export_growth_watch_xlsx and engine_growth_eval.SUPPORTED_PLATFORMS and len(engine_growth_eval.SUPPORTED_PLATFORMS) == 11 and engine_growth_eval.evaluate_and_persist_samples and engine_growth_eval.format_growth_alert_messages and engine_growth_fetch.fetch_growth_samples and engine_growth_watches.GrowthWatchMixin and reporting.build_growth_watch_report and reporting.build_growth_overview_report and app_models.GrowthWatchIdReservation and app_models.WorkGrowthWatch and app_models.WorkGrowthRule and app_models.WorkTrackedItem and app_models.WorkMetricSnapshot and app_models.WorkGrowthAlertState and app_models.WorkGrowthAlertLog
             assert configure_logging and read_log_tail and RequestLoggingMiddleware._extract_error_detail and build_diagnostic_summary and build_diagnostic_zip and collect_recent_issues and api_diagnostics and api_announcements.router and app_announcements.build_announcements_response and app_announcements.BUNDLED_ANNOUNCEMENTS_PATH.is_file() and api_matrix and api_matrix.delete_media_hub_items and api_progress and api_transcripts and api_transcripts.cleanup_transcript_local_files
+            assert app_models.RemixGenTask and app_models.RemixAsset
+            assert api_remix.router and api_remix.transcribe_remix_project_endpoint and api_remix.apply_project_voice_endpoint and api_remix.list_remix_voices_endpoint and api_remix.submit_mediagen_task_endpoint and api_remix.get_project_canvas_endpoint and api_remix.list_remix_assets_endpoint and api_remix.generate_asset_image_endpoint
             assert transcript_config.public_transcript_settings and transcript_config.classify_model_id and transcript_media_prep.probe_media_streams and transcript_asr.test_asr_connection and transcript_asr.test_multimodal_audio_connection and transcript_analyzer.analyze_transcript and transcript_export.build_transcripts_workbook and transcript_pipeline.recover_interrupted_transcripts
+            assert remix_config.all_recipes and remix_config.list_available_voices and remix_config.MEDIAGEN_PROVIDER_PRESETS and remix_config.MediaGenChannel and remix_config.resolve_runtime_mediagen_channel and remix_config.serialize_public_mediagen_channel and remix_schema.RemixPatch and remix_probe.select_video_encoder and remix_probe.detect_ffmpeg_filters and remix_probe.ffmpeg_supports_filter and remix_overlay.render_frame_chrome_png and remix_overlay.render_subtitle_overlay_concat and remix_subtitle.export_spec_to_srt and remix_subtitle.build_subtitle_cue_items and remix_tts.enroll_custom_voice_sample and remix_tts.delete_cloud_custom_voice and remix_director.generate_spec_with_director and remix_replicate.generate_replication_plan and remix_toolkit.analyze_highlight_chapters and remix_pipeline.enqueue_render_job and remix_pipeline.transcribe_remix_project_audio
+            assert remix_mediagen.test_mediagen_channel and remix_mediagen.enqueue_mediagen_task and remix_mediagen.optimize_mediagen_prompt and remix_mediagen.build_default_canvas_graph_from_spec and remix_mediagen.sync_canvas_graph_to_spec and remix_mediagen.list_remix_assets and remix_mediagen.create_remix_asset and remix_mediagen.build_asset_portrait_prompt
+            assert remix_compilers.FFmpegVideoCompiler and remix_compilers.JianyingDraftCompiler and remix_compilers.CarouselCompiler and remix_compilers.MatrixVariantCompiler
             assert agent_api.create_router and agent_media.clean_local_path_token and agent_media.register_preview_token and agent_media.resolve_preview_token and agent_media.resolve_user_attachments and agent_media.extract_media_paths_from_text and agent_workflows.ACTION_TOOL_SPECS and agent_workflows.preflight_plan and agent_workflows.apply_plan and agent_tools.list_media_transcripts and agent_tools.get_media_transcript and "list_media_transcripts" in agent_mcp_server.ALLOWED_TOOLS
             assert websockets.asyncio.client and Controller and ShellServer and SHELL_ASSET_TYPES.get("app.css") and webview
             assert httpx and socksio and Path(certifi.where()).is_file() and build_ssl_context().cert_store_stats().get("x509_ca", 0) > 0
