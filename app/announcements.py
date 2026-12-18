@@ -20,7 +20,8 @@ from app.transcript.config import detect_system_proxy_url, resolve_httpx_proxy_k
 logger = logging.getLogger(__name__)
 
 BUNDLED_ANNOUNCEMENTS_PATH = Path(__file__).resolve().parent / "announcements.json"
-DEFAULT_REMOTE_ANNOUNCEMENTS_URL = "https://3441293738.github.io/creatorhub/announcements.json"
+DEFAULT_REMOTE_ANNOUNCEMENTS_URL = "https://raw.githubusercontent.com/liudengming/creatorhub/develop/app/announcements.json"
+FORK_RELEASES_URL = "https://github.com/liudengming/creatorhub/releases"
 REMOTE_CACHE_TTL_SECONDS = 1800
 REMOTE_CONNECT_TIMEOUT_SECONDS = 4.0
 REMOTE_READ_TIMEOUT_SECONDS = 6.0
@@ -107,6 +108,8 @@ def _sanitize_external_link(raw: Any) -> dict[str, str] | None:
         return None
     if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
         return None
+    if url == "https://github.com/3441293738/creatorhub/releases":
+        url = FORK_RELEASES_URL
     return {"label": label, "url": url}
 
 
@@ -251,7 +254,7 @@ def _load_persisted_remote_cache() -> tuple[dict[str, Any] | None, float]:
         if not raw:
             return None, 0.0
         parsed = json.loads(raw)
-        if not isinstance(parsed, dict):
+        if not isinstance(parsed, dict) or parsed.get("url") != get_remote_announcements_url():
             return None, 0.0
         payload = normalize_announcements_payload(parsed.get("payload"))
         fetched_at = float(parsed.get("fetched_at") or 0.0)
