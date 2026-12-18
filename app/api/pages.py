@@ -7,7 +7,7 @@ import os
 from html import escape
 
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 
 from app import runtime as app_runtime
 
@@ -60,7 +60,7 @@ async def index(request: Request):
                             '<h1>会火创作者中心<span class="badge-lite">')
     # Version all local UI assets, including pre-paint appearance boot and CSS.
     try:
-        for asset in ("app.js", "submissions.js", "appearance.js", "appearance.css", "workspace-ui.js", "workbench.js", "workbench.css", "agent.css", "sidebar-groups.js", "sidebar-groups.css"):
+        for asset in ("app.js", "submissions.js", "appearance.js", "appearance.css", "workspace-ui.js", "workbench.js", "workbench.css", "agent.css", "sidebar-groups.js", "sidebar-groups.css", "favicon.svg", "favicon.ico"):
             ver = int((app_runtime.WEB_DIR / asset).stat().st_mtime)
             html = html.replace(f"/static/{asset}", f"/static/{asset}?v={ver}")
     except Exception:
@@ -69,6 +69,22 @@ async def index(request: Request):
     return HTMLResponse(html, headers={
         "Cache-Control": "no-cache, no-store, must-revalidate",
         "Pragma": "no-cache", "Expires": "0"})
+
+
+@router.get("/favicon.ico", include_in_schema=False)
+async def favicon_ico():
+    path = app_runtime.WEB_DIR / "favicon.ico"
+    if path.is_file():
+        return FileResponse(path, media_type="image/x-icon")
+    return Response(status_code=404)
+
+
+@router.get("/favicon.svg", include_in_schema=False)
+async def favicon_svg():
+    path = app_runtime.WEB_DIR / "favicon.svg"
+    if path.is_file():
+        return FileResponse(path, media_type="image/svg+xml")
+    return Response(status_code=404)
 
 
 @router.get("/health")

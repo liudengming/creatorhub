@@ -677,9 +677,12 @@ async function relogin(id, scope = "auto") {
   await withBusy(btn, "启动中", async () => {
     try {
       const res = await api("/api/accounts/" + id + "/relogin/start?scope=" + encodeURIComponent(scope), { method: "POST" });
-      const label = res.login_scope === "creator" ? "创作平台" : "主站读取";
-      toast(res.status === "queued" ? loginQueueText(res.queue_position)
-        : "正在打开" + label + "浏览器窗口，请在窗口就绪后扫码", "info");
+      if (res.status === "queued") toast(loginQueueText(res.queue_position), "info");
+      else if (res.login_scope === "creator") {
+        toast("正在打开创作平台：若页面已自动登录请稍候同步，未登录请扫码", "info", 5500);
+      } else {
+        toast("正在打开主站读取浏览器窗口，请在窗口就绪后扫码", "info");
+      }
       pollReloginTask(res.task_id);
     } catch (e) { toast("启动失败:" + e.message, "err"); }
   });
@@ -707,7 +710,8 @@ function pollReloginTask(tid) {
           toast("登录校验未通过，请重新扫码", "err");
         } else {
           const suffix = ["error", "deferred"].includes(r.profile_status) ? "（资料可稍后刷新）" : "";
-          toast("重新登录成功 " + (r.nickname || "") + suffix, r.profile_status === "error" ? "info" : "ok");
+          const okVerb = r.creator ? "创作者登录态已同步 " : "重新登录成功 ";
+          toast(okVerb + (r.nickname || "") + suffix, r.profile_status === "error" ? "info" : "ok");
           const pxWarn = r.warning || r.environment?.proxy_warning || "";
           if (pxWarn) setTimeout(() => toast("⚠️ " + pxWarn, "info", 6500), 320);
         }
@@ -715,10 +719,22 @@ function pollReloginTask(tid) {
         window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
         if (CURRENT_TAB === "queue") refreshTaskQueue();
         return;
+      } else if (r.status === "cancelled") {
+        clearTimeout(t);
+        toast(r.hint || "登录窗口已关闭，未完成登录", "info");
+        refreshAccounts();
+        window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
+        return;
       } else if (r.status === "expired") {
-        clearTimeout(t); toast("超时未登录,请重试", "err"); return;
+        clearTimeout(t);
+        toast("超时未登录，请重试", "err");
+        refreshAccounts();
+        window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
+        return;
       } else if (r.status === "error") {
-        clearTimeout(t); toast("出错:" + (r.error || ""), "err"); return;
+        clearTimeout(t);
+        toast("出错:" + (r.error || ""), "err");
+        return;
       }
       t = setTimeout(tick, 600);
     } catch (e) { clearTimeout(t); }

@@ -2288,6 +2288,7 @@ function switchPlatform(pf) {
     $("queue-platform")._csSync?.();
   }
   if (typeof selShareHistory !== "undefined") selShareHistory.clear();
+  if (typeof syncQrBoxVisibility === "function") syncQrBoxVisibility();
   applyPlatformUI();
   ["t-interval", "w-interval", "d-w-interval"].forEach(id => $(id)?._monitorIntervalSync?.());
   if (typeof initInlineMonitorNotifyEditors === "function") initInlineMonitorNotifyEditors();
@@ -4671,18 +4672,43 @@ function loginStartOptions(fingerprint) {
     body: JSON.stringify(fingerprint),
   };
 }
+function syncQrBoxVisibility() {
+  const box = $("qrbox");
+  if (!box) return;
+  const active = box.dataset.active === "1";
+  const owner = box.dataset.platform || "";
+  if (!active) {
+    if (owner && !GLOBAL_MODE && owner !== PLATFORM) {
+      box.style.display = "none";
+    }
+    return;
+  }
+  const matchesScope = GLOBAL_MODE || !owner || owner === PLATFORM;
+  box.style.display = matchesScope ? "block" : "none";
+}
+function openQrBoxFor(platform, text) {
+  $("cookiebox").style.display = "none";
+  const box = $("qrbox");
+  if (box) {
+    box.dataset.platform = platform || "";
+    box.dataset.active = "1";
+    syncQrBoxVisibility();
+  }
+  $("qrstatus").textContent = text || "正在打开浏览器窗口…";
+}
 async function startLogin() {
   const session = await preparePreLoginEnvironment({ platform: "douyin" });
   if (!session) return;
   const { browserBackend, proxy, fingerprint } = session;
-  $("cookiebox").style.display = "none";
-  $("qrbox").style.display = "block";
-  $("qrstatus").textContent = "正在打开浏览器窗口…";
+  openQrBoxFor("douyin", "正在打开浏览器窗口…");
   try {
     const res = await api(loginStartUrl("/api/login/browser/start", proxy, browserBackend), loginStartOptions(fingerprint));
     $("qrstatus").innerHTML = `${ic("i-eye")} <b>浏览器窗口已打开</b>，请在该窗口点击「登录」并使用抖音 App 扫码。<br>完成后这里会自动刷新。`;
-    pollLogin(res.task_id);
-  } catch (e) { $("qrstatus").textContent = "启动失败: " + e.message; toast("登录启动失败:" + e.message, "err"); }
+    pollLogin(res.task_id, "douyin");
+  } catch (e) {
+    if ($("qrbox")) $("qrbox").dataset.active = "";
+    $("qrstatus").textContent = "启动失败: " + e.message; toast("登录启动失败:" + e.message, "err");
+  }
 }
 function loginQueueText(position) {
   return position ? "扫码任务排队中 · 当前第 " + position + " 位" : "扫码任务排队中";
@@ -4698,13 +4724,16 @@ function loginEnvironmentText(env) {
   if (env.fallback_reason) text += "（" + env.fallback_reason + "）";
   return text;
 }
-function pollLogin(tid) {
+function pollLogin(tid, fallbackPlatform = "") {
   clearInterval(qrTimer);
   clearTimeout(qrTimer);
   let accountShown = false;
   const tick = async () => {
     try {
       const res = await api("/api/login/browser/poll?task_id=" + tid);
+      const box = $("qrbox");
+      const taskPf = res.platform || fallbackPlatform || (box && box.dataset.platform) || "";
+      if (box && taskPf) box.dataset.platform = taskPf;
       const envText = loginEnvironmentText(res.environment);
       const pxWarn = res.warning || res.environment?.proxy_warning || "";
       const warnHtml = pxWarn ? `<div style="margin-top:6px;color:var(--warn);font-size:12px">⚠️ ${esc(pxWarn)}</div>` : "";
@@ -4713,41 +4742,69 @@ function pollLogin(tid) {
       } else if (res.status === "opening") {
         const label = envText ? ` · <b>${esc(envText)}</b>` : "";
         $("qrstatus").innerHTML = `${ic("i-refresh")} 正在启动浏览器窗口${label}<br>${esc(res.hint || "正在拉起独立窗口，请稍候…")}${warnHtml}`;
+        syncQrBoxVisibility();
       } else if (res.status === "waiting" && envText) {
-        $("qrstatus").innerHTML = `${ic("i-eye")} 浏览器已打开 · <b>${esc(envText)}</b><br>请在可见窗口完成登录。${warnHtml}`;
+        const waitTip = res.creator
+          ? "请在可见窗口完成创作平台登录（若已自动登录请稍候 2~3 秒自动同步）。"
+          : "请在可见窗口完成登录。";
+        $("qrstatus").innerHTML = `${ic("i-eye")} 浏览器已打开 · <b>${esc(envText)}</b><br>${waitTip}${warnHtml}`;
+        syncQrBoxVisibility();
       }
       if (res.status === "verification") {
         $("qrstatus").innerHTML = `${ic("i-info")} <b>需要完成一次设备安全验证</b><br>${esc(res.hint || "请扫描浏览器中的验证二维码，验证通过后会自动继续登录。")}${warnHtml}`;
+        syncQrBoxVisibility();
       } else if (res.status === "persisted") {
         $("qrstatus").textContent = "扫码已确认，正在校验登录态并同步账号资料…";
+        syncQrBoxVisibility();
         if (!accountShown) {
           accountShown = true;
           toast("扫码已确认，正在校验登录态", "info");
           refreshAccounts();
+          window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
         }
       } else if (res.status === "confirmed") {
         clearTimeout(qrTimer);
+        if (box) box.dataset.active = "";
         if (res.profile_status === "invalid") {
           $("qrstatus").textContent = "登录校验未通过，请重新扫码";
-          toast((PF_NAME[PLATFORM] || "账号") + "登录校验未通过，请重新扫码", "err");
+          toast((PF_NAME[taskPf || PLATFORM] || "账号") + "登录校验未通过，请重新扫码", "err");
         } else {
           const suffix = ["error", "deferred"].includes(res.profile_status) ? "（资料可稍后刷新）" : "";
           $("qrstatus").textContent = "登录成功 ✓ " + (res.nickname || "") + suffix;
           toast("登录成功 " + (res.nickname || "") + suffix, res.profile_status === "error" ? "info" : "ok");
           if (pxWarn) setTimeout(() => toast("⚠️ " + pxWarn, "info", 6500), 350);
-          setTimeout(() => { $("qrbox").style.display = "none"; }, 650);
+          setTimeout(() => { if ($("qrbox") && $("qrbox").dataset.active !== "1") $("qrbox").style.display = "none"; }, 650);
         }
         refreshAccounts();
+        window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
+        return;
+      } else if (res.status === "cancelled") {
+        clearTimeout(qrTimer);
+        if (box) box.dataset.active = "";
+        const msg = res.hint || "登录窗口已关闭，未完成登录";
+        $("qrstatus").textContent = msg;
+        toast(msg, "info");
+        setTimeout(() => { if ($("qrbox") && $("qrbox").dataset.active !== "1") $("qrbox").style.display = "none"; }, 2400);
         return;
       } else if (res.status === "expired") {
-        clearTimeout(qrTimer); $("qrstatus").textContent = "超时未登录,请重试"; toast("二维码超时,请重试", "err");
+        clearTimeout(qrTimer);
+        if (box) box.dataset.active = "";
+        $("qrstatus").textContent = "超时未登录，请重试";
+        toast("超时未登录，请重试", "err");
         return;
       } else if (res.status === "error") {
-        clearTimeout(qrTimer); $("qrstatus").textContent = "出错: " + (res.error || ""); toast("登录出错:" + (res.error || ""), "err");
+        clearTimeout(qrTimer);
+        if (box) box.dataset.active = "";
+        $("qrstatus").textContent = "出错: " + (res.error || "");
+        toast("登录出错:" + (res.error || ""), "err");
         return;
       }
       qrTimer = setTimeout(tick, 600);
-    } catch (e) { clearTimeout(qrTimer); $("qrstatus").textContent = e.message; }
+    } catch (e) {
+      clearTimeout(qrTimer);
+      if ($("qrbox")) $("qrbox").dataset.active = "";
+      $("qrstatus").textContent = e.message;
+    }
   };
   tick();
 }
@@ -4950,14 +5007,15 @@ async function startCreatorLogin(environment = null) {
   const session = environment || await preparePreLoginEnvironment({ platform: "douyin", remoteScope: "creator" });
   if (!session) return;
   const { browserBackend, proxy, fingerprint } = session;
-  $("cookiebox").style.display = "none";
-  $("qrbox").style.display = "block";
-  $("qrstatus").textContent = "正在打开创作中心窗口…";
+  openQrBoxFor("douyin", "正在打开创作中心窗口…");
   try {
     const res = await api(loginStartUrl("/api/login/creator/start", proxy, browserBackend), loginStartOptions(fingerprint));
     $("qrstatus").innerHTML = `${ic("i-eye")} <b>创作中心窗口已打开</b>，请在该窗口扫码登录抖音账号。<br>此登录态也可用于公开抓取。`;
-    pollLogin(res.task_id);
-  } catch (e) { $("qrstatus").textContent = "启动失败: " + e.message; toast("创作者登录启动失败:" + e.message, "err"); }
+    pollLogin(res.task_id, "douyin");
+  } catch (e) {
+    if ($("qrbox")) $("qrbox").dataset.active = "";
+    $("qrstatus").textContent = "启动失败: " + e.message; toast("创作者登录启动失败:" + e.message, "err");
+  }
 }
 
 // ─── 小红书扫码登录 ───
@@ -4965,9 +5023,7 @@ async function startXhsLogin(environment = null) {
   const session = environment || await preparePreLoginEnvironment({ platform: "xhs", remoteScope: "read" });
   if (!session) return;
   const { browserBackend, proxy, fingerprint } = session;
-  $("cookiebox").style.display = "none";
-  $("qrbox").style.display = "block";
-  $("qrstatus").textContent = "正在打开小红书窗口…";
+  openQrBoxFor("xhs", "正在打开小红书窗口…");
   try {
     const res = await api(loginStartUrl("/api/login/xhs/start", proxy, browserBackend), loginStartOptions(fingerprint));
     if (res.reused) {
@@ -4976,10 +5032,13 @@ async function startXhsLogin(environment = null) {
     } else if (browserChoiceParts(browserBackend).backend === "adspower") {
       $("qrstatus").innerHTML = `${ic("i-refresh")} <b>正在调用 AdsPower 启动环境窗口…</b><br>首次启动新内核或代理测速可能需要 10~90 秒，窗口拉起后会自动打开小红书页面。`;
     } else {
-      $("qrstatus").innerHTML = `${ic("i-refresh")} <b>正在启动小红书登录窗口…</b><br>窗口弹出后请在页面中点击「登录」并使用小红书 App 扫码。`;
+      $("qrstatus").innerHTML = `${ic("i-refresh")} <b>正在启动小红书登录窗口…</b><br>窗口弹出后请在页面中点击「登录」并使用小红书 App 扫码，成功后会自动顺带同步创作者中心会话，无需二次登录。`;
     }
-    pollLogin(res.task_id);
-  } catch (e) { $("qrstatus").textContent = "启动失败: " + e.message; toast("小红书登录启动失败:" + e.message, "err"); }
+    pollLogin(res.task_id, "xhs");
+  } catch (e) {
+    if ($("qrbox")) $("qrbox").dataset.active = "";
+    $("qrstatus").textContent = "启动失败: " + e.message; toast("小红书登录启动失败:" + e.message, "err");
+  }
 }
 
 // ─── 小红书创作者登录(发布用) ───
@@ -4987,19 +5046,20 @@ async function startXhsCreatorLogin(environment = null) {
   const session = environment || await preparePreLoginEnvironment({ platform: "xhs", remoteScope: "creator" });
   if (!session) return;
   const { browserBackend, proxy, fingerprint } = session;
-  $("cookiebox").style.display = "none";
-  $("qrbox").style.display = "block";
-  $("qrstatus").textContent = "正在打开小红书创作平台窗口…";
+  openQrBoxFor("xhs", "正在打开小红书创作平台窗口…");
   try {
     const res = await api(loginStartUrl("/api/login/xhs-creator/start", proxy, browserBackend), loginStartOptions(fingerprint));
     if (res.reused) {
       $("qrstatus").innerHTML = `${ic("i-eye")} <b>已有小红书创作平台扫码窗口</b>，已尝试切换到前台，请直接在该窗口继续。`;
       toast("已有创作者扫码窗口，已切换到前台", "info");
     } else {
-      $("qrstatus").innerHTML = `${ic("i-eye")} <b>小红书创作平台窗口已打开</b>，请扫码登录，此登录态用于发布。<br>登录成功后请稍等片刻再关闭窗口。`;
+      $("qrstatus").innerHTML = `${ic("i-eye")} <b>小红书创作平台窗口已打开</b>。普通小红书扫码登录已会自动同步创作者中心；仅在创作平台单独要求登录时使用此备用入口（若页面已自动登录请稍候自动同步）。`;
     }
-    pollLogin(res.task_id);
-  } catch (e) { $("qrstatus").textContent = "启动失败: " + e.message; toast("创作者登录启动失败:" + e.message, "err"); }
+    pollLogin(res.task_id, "xhs");
+  } catch (e) {
+    if ($("qrbox")) $("qrbox").dataset.active = "";
+    $("qrstatus").textContent = "启动失败: " + e.message; toast("创作者登录启动失败:" + e.message, "err");
+  }
 }
 
 // ─── 快手扫码登录 ───
@@ -5007,14 +5067,15 @@ async function startKsLogin(environment = null) {
   const session = environment || await preparePreLoginEnvironment({ platform: "kuaishou", remoteScope: "read" });
   if (!session) return;
   const { browserBackend, proxy, fingerprint } = session;
-  $("cookiebox").style.display = "none";
-  $("qrbox").style.display = "block";
-  $("qrstatus").textContent = "正在打开快手窗口…";
+  openQrBoxFor("kuaishou", "正在打开快手窗口…");
   try {
     const res = await api(loginStartUrl("/api/login/kuaishou/start", proxy, browserBackend), loginStartOptions(fingerprint));
     $("qrstatus").innerHTML = `${ic("i-eye")} <b>快手扫码窗口已打开</b>，登录二维码会自动弹出，请使用快手 App 扫码。<br>完成后这里会自动识别并刷新资料。`;
-    pollLogin(res.task_id);
-  } catch (e) { $("qrstatus").textContent = "启动失败: " + e.message; toast("快手登录启动失败:" + e.message, "err"); }
+    pollLogin(res.task_id, "kuaishou");
+  } catch (e) {
+    if ($("qrbox")) $("qrbox").dataset.active = "";
+    $("qrstatus").textContent = "启动失败: " + e.message; toast("快手登录启动失败:" + e.message, "err");
+  }
 }
 
 // ─── 快手创作者登录(发布用) ───
@@ -5022,14 +5083,15 @@ async function startKsCreatorLogin(environment = null) {
   const session = environment || await preparePreLoginEnvironment({ platform: "kuaishou", remoteScope: "creator" });
   if (!session) return;
   const { browserBackend, proxy, fingerprint } = session;
-  $("cookiebox").style.display = "none";
-  $("qrbox").style.display = "block";
-  $("qrstatus").textContent = "正在打开快手创作平台窗口…";
+  openQrBoxFor("kuaishou", "正在打开快手创作平台窗口…");
   try {
     const res = await api(loginStartUrl("/api/login/kuaishou-creator/start", proxy, browserBackend), loginStartOptions(fingerprint));
     $("qrstatus").innerHTML = `${ic("i-eye")} <b>快手创作平台窗口已打开</b>。普通快手扫码登录已可同时用于发布；仅在创作平台仍提示登录时使用此备用入口。`;
-    pollLogin(res.task_id);
-  } catch (e) { $("qrstatus").textContent = "启动失败: " + e.message; toast("创作者登录启动失败:" + e.message, "err"); }
+    pollLogin(res.task_id, "kuaishou");
+  } catch (e) {
+    if ($("qrbox")) $("qrbox").dataset.active = "";
+    $("qrstatus").textContent = "启动失败: " + e.message; toast("创作者登录启动失败:" + e.message, "err");
+  }
 }
 
 // ─── 视频号扫码登录(读取/发布共用,微信扫码) ───
@@ -5037,14 +5099,15 @@ async function startChannelsLogin(environment = null) {
   const session = environment || await preparePreLoginEnvironment({ platform: "shipinhao", remoteScope: "auto" });
   if (!session) return;
   const { browserBackend, proxy, fingerprint } = session;
-  $("cookiebox").style.display = "none";
-  $("qrbox").style.display = "block";
-  $("qrstatus").textContent = "正在打开视频号助手窗口…";
+  openQrBoxFor("shipinhao", "正在打开视频号助手窗口…");
   try {
     const res = await api(loginStartUrl("/api/login/shipinhao/start", proxy, browserBackend), loginStartOptions(fingerprint));
     $("qrstatus").innerHTML = `${ic("i-eye")} <b>视频号助手窗口已打开</b>，请使用微信扫码登录，读取和发布共用此登录态。<br>登录成功后请稍等片刻再关闭窗口。`;
-    pollLogin(res.task_id);
-  } catch (e) { $("qrstatus").textContent = "启动失败: " + e.message; toast("视频号登录启动失败:" + e.message, "err"); }
+    pollLogin(res.task_id, "shipinhao");
+  } catch (e) {
+    if ($("qrbox")) $("qrbox").dataset.active = "";
+    $("qrstatus").textContent = "启动失败: " + e.message; toast("视频号登录启动失败:" + e.message, "err");
+  }
 }
 
 // ─── TikTok Web 登录（读取、采集和写操作共用） ───
@@ -5052,14 +5115,15 @@ async function startTikTokLogin() {
   const session = await preparePreLoginEnvironment({ platform: "tiktok" });
   if (!session) return;
   const { browserBackend, proxy, fingerprint } = session;
-  $("cookiebox").style.display = "none";
-  $("qrbox").style.display = "block";
-  $("qrstatus").textContent = "正在打开 TikTok 窗口…";
+  openQrBoxFor("tiktok", "正在打开 TikTok 窗口…");
   try {
     const res = await api(loginStartUrl("/api/login/tiktok/start", proxy, browserBackend), loginStartOptions(fingerprint));
     $("qrstatus").innerHTML = `${ic("i-eye")} <b>TikTok Web 窗口已打开</b>，请在该窗口完成登录。<br>登录成功后，此账号 Profile 会用于页面动态签名、批量采集、关注、私信和评论。`;
-    pollLogin(res.task_id);
-  } catch (e) { $("qrstatus").textContent = "启动失败: " + e.message; toast("TikTok 登录启动失败:" + e.message, "err"); }
+    pollLogin(res.task_id, "tiktok");
+  } catch (e) {
+    if ($("qrbox")) $("qrbox").dataset.active = "";
+    $("qrstatus").textContent = "启动失败: " + e.message; toast("TikTok 登录启动失败:" + e.message, "err");
+  }
 }
 
 // ─── 哔哩哔哩扫码登录（读取、创作中心与写操作共用） ───
@@ -5067,14 +5131,15 @@ async function startBilibiliLogin() {
   const session = await preparePreLoginEnvironment({ platform: "bilibili" });
   if (!session) return;
   const { browserBackend, proxy, fingerprint } = session;
-  $("cookiebox").style.display = "none";
-  $("qrbox").style.display = "block";
-  $("qrstatus").textContent = "正在打开哔哩哔哩窗口…";
+  openQrBoxFor("bilibili", "正在打开哔哩哔哩窗口…");
   try {
     const res = await api(loginStartUrl("/api/login/bilibili/start", proxy, browserBackend), loginStartOptions(fingerprint));
     $("qrstatus").innerHTML = `${ic("i-eye")} <b>哔哩哔哩窗口已打开</b>，请使用哔哩哔哩 App 扫码完成登录。<br>登录成功后会自动同步创作中心会话，可用于采集、弹幕、互动与投稿。`;
-    pollLogin(res.task_id);
-  } catch (e) { $("qrstatus").textContent = "启动失败: " + e.message; toast("哔哩哔哩登录启动失败:" + e.message, "err"); }
+    pollLogin(res.task_id, "bilibili");
+  } catch (e) {
+    if ($("qrbox")) $("qrbox").dataset.active = "";
+    $("qrstatus").textContent = "启动失败: " + e.message; toast("哔哩哔哩登录启动失败:" + e.message, "err");
+  }
 }
 
 // ─── 海外小红书（Rednote）登录 ───
@@ -5082,28 +5147,30 @@ async function startRednoteLogin() {
   const session = await preparePreLoginEnvironment({ platform: "rednote" });
   if (!session) return;
   const { browserBackend, proxy, fingerprint } = session;
-  $("cookiebox").style.display = "none";
-  $("qrbox").style.display = "block";
-  $("qrstatus").textContent = "正在打开海外小红书（www.rednote.com）窗口…";
+  openQrBoxFor("rednote", "正在打开海外小红书（www.rednote.com）窗口…");
   try {
     const res = await api(loginStartUrl("/api/login/rednote/start", proxy, browserBackend), loginStartOptions(fingerprint));
     $("qrstatus").innerHTML = `${ic("i-eye")} <b>海外小红书（www.rednote.com）窗口已打开</b>，请使用 Rednote / 小红书海外版扫码或网页登录。<br>会话严格隔离在 <code>.rednote.com</code> 域，绝不混用国内小红书 Cookie。`;
-    pollLogin(res.task_id);
-  } catch (e) { $("qrstatus").textContent = "启动失败: " + e.message; toast("海外小红书登录启动失败:" + e.message, "err"); }
+    pollLogin(res.task_id, "rednote");
+  } catch (e) {
+    if ($("qrbox")) $("qrbox").dataset.active = "";
+    $("qrstatus").textContent = "启动失败: " + e.message; toast("海外小红书登录启动失败:" + e.message, "err");
+  }
 }
 
 async function startRednoteCreatorLogin() {
   const session = await preparePreLoginEnvironment({ platform: "rednote" });
   if (!session) return;
   const { browserBackend, proxy, fingerprint } = session;
-  $("cookiebox").style.display = "none";
-  $("qrbox").style.display = "block";
-  $("qrstatus").textContent = "正在打开海外小红书创作服务平台（creator.rednote.com）窗口…";
+  openQrBoxFor("rednote", "正在打开海外小红书创作服务平台（creator.rednote.com）窗口…");
   try {
     const res = await api(loginStartUrl("/api/login/rednote-creator/start", proxy, browserBackend), loginStartOptions(fingerprint));
     $("qrstatus").innerHTML = `${ic("i-eye")} <b>海外小红书创作平台（creator.rednote.com）窗口已打开</b>，请完成创作者扫码登录，用于图文/视频笔记发布与作品管理。`;
-    pollLogin(res.task_id);
-  } catch (e) { $("qrstatus").textContent = "启动失败: " + e.message; toast("创作者登录启动失败:" + e.message, "err"); }
+    pollLogin(res.task_id, "rednote");
+  } catch (e) {
+    if ($("qrbox")) $("qrbox").dataset.active = "";
+    $("qrstatus").textContent = "启动失败: " + e.message; toast("创作者登录启动失败:" + e.message, "err");
+  }
 }
 
 // ─── Instagram 独立浏览器登录（Mobile API 与 Web 端共用会话） ───
@@ -5111,14 +5178,15 @@ async function startInstagramLogin() {
   const session = await preparePreLoginEnvironment({ platform: "instagram" });
   if (!session) return;
   const { browserBackend, proxy, fingerprint } = session;
-  $("cookiebox").style.display = "none";
-  $("qrbox").style.display = "block";
-  $("qrstatus").textContent = "正在打开 Instagram 窗口…";
+  openQrBoxFor("instagram", "正在打开 Instagram 窗口…");
   try {
     const res = await api(loginStartUrl("/api/login/instagram/start", proxy, browserBackend), loginStartOptions(fingerprint));
     $("qrstatus").innerHTML = `${ic("i-eye")} <b>Instagram 窗口已打开</b>，请在该窗口完成登录（含两步验证/TOTP）。<br>登录成功后会自动同步 <code>sessionid</code> 与令牌，支持采集、互动、私信与发布。`;
-    pollLogin(res.task_id);
-  } catch (e) { $("qrstatus").textContent = "启动失败: " + e.message; toast("Instagram 登录启动失败:" + e.message, "err"); }
+    pollLogin(res.task_id, "instagram");
+  } catch (e) {
+    if ($("qrbox")) $("qrbox").dataset.active = "";
+    $("qrstatus").textContent = "启动失败: " + e.message; toast("Instagram 登录启动失败:" + e.message, "err");
+  }
 }
 
 // ─── Twitter (X) 独立浏览器登录（Web 与 Syndication/REST 共用会话） ───
@@ -5126,14 +5194,15 @@ async function startTwitterLogin() {
   const session = await preparePreLoginEnvironment({ platform: "twitter" });
   if (!session) return;
   const { browserBackend, proxy, fingerprint } = session;
-  $("cookiebox").style.display = "none";
-  $("qrbox").style.display = "block";
-  $("qrstatus").textContent = "正在打开 X (Twitter) 登录窗口…";
+  openQrBoxFor("twitter", "正在打开 X (Twitter) 登录窗口…");
   try {
     const res = await api(loginStartUrl("/api/login/twitter/start", proxy, browserBackend), loginStartOptions(fingerprint));
     $("qrstatus").innerHTML = `${ic("i-eye")} <b>X (Twitter) 窗口已打开</b>，请在该窗口完成账号登录（含两步验证/TOTP）。<br>登录成功后会自动同步 <code>auth_token</code> 与 <code>ct0</code>，支持采集、互动、私信与发推。`;
-    pollLogin(res.task_id);
-  } catch (e) { $("qrstatus").textContent = "启动失败: " + e.message; toast("Twitter 登录启动失败:" + e.message, "err"); }
+    pollLogin(res.task_id, "twitter");
+  } catch (e) {
+    if ($("qrbox")) $("qrbox").dataset.active = "";
+    $("qrstatus").textContent = "启动失败: " + e.message; toast("Twitter 登录启动失败:" + e.message, "err");
+  }
 }
 
 // ─── Facebook 独立浏览器登录（含个人号与公共主页 Profile+ 会话） ───
@@ -5141,14 +5210,15 @@ async function startFacebookLogin() {
   const session = await preparePreLoginEnvironment({ platform: "facebook" });
   if (!session) return;
   const { browserBackend, proxy, fingerprint } = session;
-  $("cookiebox").style.display = "none";
-  $("qrbox").style.display = "block";
-  $("qrstatus").textContent = "正在打开 Facebook 登录窗口…";
+  openQrBoxFor("facebook", "正在打开 Facebook 登录窗口…");
   try {
     const res = await api(loginStartUrl("/api/login/facebook/start", proxy, browserBackend), loginStartOptions(fingerprint));
     $("qrstatus").innerHTML = `${ic("i-eye")} <b>Facebook 窗口已打开</b>，请在该窗口完成账号登录及安全验证/2FA。<br>登录成功后会自动同步 <code>c_user</code> 与 <code>xs</code>，支持采集、公共主页/群组发布、多表情互动与 Messenger 私信。`;
-    pollLogin(res.task_id);
-  } catch (e) { $("qrstatus").textContent = "启动失败: " + e.message; toast("Facebook 登录启动失败:" + e.message, "err"); }
+    pollLogin(res.task_id, "facebook");
+  } catch (e) {
+    if ($("qrbox")) $("qrbox").dataset.active = "";
+    $("qrstatus").textContent = "启动失败: " + e.message; toast("Facebook 登录启动失败:" + e.message, "err");
+  }
 }
 
 // ─── YouTube 独立浏览器登录（含 Google 账户与品牌频道会话） ───
@@ -5156,19 +5226,23 @@ async function startYouTubeLogin() {
   const session = await preparePreLoginEnvironment({ platform: "youtube" });
   if (!session) return;
   const { browserBackend, proxy, fingerprint } = session;
-  $("cookiebox").style.display = "none";
-  $("qrbox").style.display = "block";
-  $("qrstatus").textContent = "正在打开 YouTube / Google 登录窗口…";
+  openQrBoxFor("youtube", "正在打开 YouTube / Google 登录窗口…");
   try {
     const res = await api(loginStartUrl("/api/login/youtube/start", proxy, browserBackend), loginStartOptions(fingerprint));
     $("qrstatus").innerHTML = `${ic("i-eye")} <b>YouTube 窗口已打开</b>，请在该窗口完成 Google 账号登录及两步验证/通行密钥。<br>登录成功后会自动同步 <code>SAPISID</code> / <code>SID</code> 会话，支持频道采集、视频下载、Studio 上传发布、多频道切换与互动养号。`;
-    pollLogin(res.task_id);
-  } catch (e) { $("qrstatus").textContent = "启动失败: " + e.message; toast("YouTube 登录启动失败:" + e.message, "err"); }
+    pollLogin(res.task_id, "youtube");
+  } catch (e) {
+    if ($("qrbox")) $("qrbox").dataset.active = "";
+    $("qrstatus").textContent = "启动失败: " + e.message; toast("YouTube 登录启动失败:" + e.message, "err");
+  }
 }
 
 // ─── Cookie 登录 ───
 function toggleCookie() {
-  $("qrbox").style.display = "none";
+  if ($("qrbox")) {
+    $("qrbox").dataset.active = "";
+    $("qrbox").style.display = "none";
+  }
   clearInterval(qrTimer);
   const b = $("cookiebox");
   b.style.display = b.style.display === "none" ? "block" : "none";
@@ -6937,7 +7011,9 @@ function renderRiskAccounts(resetPage = false) {
       <td class="acttd">
         <button class="ghost sm" onclick="probeRiskAccount(${account.account_id})" ${(wait.waiting || probeRunning) ? "disabled" : ""} title="${esc(probeRunning ? "正在后台执行轻量风控探测…" : wait.title)}">${probeRunning ? '<span class="spin"></span>后台探测中' : (wait.manual ? "待验证" : wait.waiting ? "等待探测" : "探测")}</button>
         <button class="ghost sm" onclick="showRiskEvents(${account.account_id})">记录</button>
-        <button class="ghost sm" onclick="openAccountBrowser(${account.account_id})">浏览器</button>
+        ${(wait.manual || account.verification_url)
+          ? `<button class="ghost sm" onclick="openRiskVerificationBrowser(${account.account_id})" title="${esc(account.verification_url ? "直接打开触发风控的验证页面，完成安全验证并关窗后再点「解除」" : "打开该账号浏览器处理平台安全验证")}">去验证</button>`
+          : `<button class="ghost sm" onclick="openAccountBrowser(${account.account_id})">浏览器</button>`}
         ${account.status !== "normal" ? `<button class="ghost sm danger" onclick="clearRiskAccount(${account.account_id})">解除</button>` : ""}
       </td>
     </tr>`;
@@ -7489,14 +7565,24 @@ async function probeRiskAccount(accountId) {
   }
 }
 
+async function openRiskVerificationBrowser(accountId) {
+  const account = RISK_ACCOUNTS.find(item => item.account_id === accountId);
+  const url = String(account?.verification_url || "").trim();
+  await openAccountBrowser(accountId, url);
+}
+
 async function clearRiskAccount(accountId) {
-  const nickname = RISK_ACCOUNTS.find(account => account.account_id === accountId)?.nickname
-    || ACCOUNTS.find(account => account.id === accountId)?.nickname
+  const account = RISK_ACCOUNTS.find(item => item.account_id === accountId);
+  const nickname = account?.nickname
+    || ACCOUNTS.find(item => item.id === accountId)?.nickname
     || `账号 ${accountId}`;
+  const verifyTip = account?.verification_url
+    ? "若尚未完成页面验证，请先点操作栏「去验证」在对应风控页完成验证并关窗。"
+    : "";
   const reason = await uiPrompt({
     title: "填写解除原因",
-    hint: `请说明已对「${nickname}」完成的人工检查。该内容会进入审计记录。`,
-    placeholder: "例如：已完成验证码并确认代理出口正常", multiline: true, rows: 4,
+    hint: `请说明已对「${nickname}」完成的人工检查。${verifyTip}该内容会进入审计记录。`,
+    placeholder: "例如：已在验证页完成滑块验证并确认代理出口正常", multiline: true, rows: 4,
   });
   if (reason === null) return;
   if (reason.trim().length < 3) { toast("请填写至少 3 个字符的解除原因", "err"); return; }
@@ -7576,8 +7662,10 @@ async function openAccountBrowser(id, url = "") {
       if (result.logged_out) {
         toast("该账号登录态已失效，请关闭当前窗口后点「重新登录」完成扫码。" + checkHint, "err", 8000);
         refreshAccounts();
+      } else if (result.opened_verification_url) {
+        toast("已直接打开触发风控的验证页面；请在窗口内完成安全验证并关闭浏览器（关窗即同步 Cookie），再返回「风控中心」点「解除」。" + checkHint, "info", 9000);
       } else if (result.login_state === "verification") {
-        toast("浏览器已打开；小红书要求安全验证，请在窗口中按提示完成。" + checkHint, "info", 8000);
+        toast("浏览器已打开；平台要求安全验证，请在窗口中按提示完成后关闭窗口。" + checkHint, "info", 8000);
       } else if (result.login_state === "unconfirmed") {
         toast("浏览器已打开；页面尚未返回登录校验结果，不会因此把账号标记为登录失败。" + checkHint, "info", 7000);
       } else {
@@ -10365,9 +10453,12 @@ async function relogin(id, scope = "auto") {
   await withBusy(btn, "启动中", async () => {
     try {
       const res = await api("/api/accounts/" + id + "/relogin/start?scope=" + encodeURIComponent(scope), { method: "POST" });
-      const label = res.login_scope === "creator" ? "创作平台" : "主站读取";
-      toast(res.status === "queued" ? loginQueueText(res.queue_position)
-        : "正在打开" + label + "浏览器窗口，请在窗口就绪后扫码", "info");
+      if (res.status === "queued") toast(loginQueueText(res.queue_position), "info");
+      else if (res.login_scope === "creator") {
+        toast("正在打开创作平台：若页面已自动登录请稍候同步，未登录请扫码", "info", 5500);
+      } else {
+        toast("正在打开主站读取浏览器窗口，请在窗口就绪后扫码", "info");
+      }
       pollReloginTask(res.task_id);
     } catch (e) { toast("启动失败:" + e.message, "err"); }
   });
@@ -10395,7 +10486,8 @@ function pollReloginTask(tid) {
           toast("登录校验未通过，请重新扫码", "err");
         } else {
           const suffix = ["error", "deferred"].includes(r.profile_status) ? "（资料可稍后刷新）" : "";
-          toast("重新登录成功 " + (r.nickname || "") + suffix, r.profile_status === "error" ? "info" : "ok");
+          const okVerb = r.creator ? "创作者登录态已同步 " : "重新登录成功 ";
+          toast(okVerb + (r.nickname || "") + suffix, r.profile_status === "error" ? "info" : "ok");
           const pxWarn = r.warning || r.environment?.proxy_warning || "";
           if (pxWarn) setTimeout(() => toast("⚠️ " + pxWarn, "info", 6500), 320);
         }
@@ -10403,10 +10495,22 @@ function pollReloginTask(tid) {
         window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
         if (CURRENT_TAB === "queue") refreshTaskQueue();
         return;
+      } else if (r.status === "cancelled") {
+        clearTimeout(t);
+        toast(r.hint || "登录窗口已关闭，未完成登录", "info");
+        refreshAccounts();
+        window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
+        return;
       } else if (r.status === "expired") {
-        clearTimeout(t); toast("超时未登录,请重试", "err"); return;
+        clearTimeout(t);
+        toast("超时未登录，请重试", "err");
+        refreshAccounts();
+        window.dispatchEvent(new Event("creatorhub:matrix:refresh"));
+        return;
       } else if (r.status === "error") {
-        clearTimeout(t); toast("出错:" + (r.error || ""), "err"); return;
+        clearTimeout(t);
+        toast("出错:" + (r.error || ""), "err");
+        return;
       }
       t = setTimeout(tick, 600);
     } catch (e) { clearTimeout(t); }
@@ -23104,7 +23208,7 @@ async function openRepost(id, target) {
   const accs = all.filter(a => a.account_role !== "crawler" && a.has_publish_session);
   if (!accs.length) {
     const loginHint = target === "xhs"
-      ? "请先在小红书账号页完成「创作者登录」(发布用)"
+      ? "请先在小红书账号页完成登录"
       : target === "rednote"
         ? "请先在海外小红书账号页完成登录"
         : target === "shipinhao"

@@ -244,6 +244,8 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
             context_pins.enter_context(pin_context(identity.key))
 
         login_context_started = True
+        identity.login_abort_reason = ""
+        identity.xhs_creator_sso_synced = False
         if is_adspower_login:
             # 先真正拉起并附着 AdsPower CDP，再把前端状态切换为 waiting("浏览器已打开")
             await app_runtime.browser.open_headed(identity, foreground=True)
@@ -281,21 +283,24 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
             is_xhs = platform == "xhs"
             is_rednote = platform == "rednote"
             is_tiktok = platform == "tiktok"
+            xhs_creator_synced = False
             observed_profile = {}
             if strategy.verify_new_account and interaction is not None and not account_id:
                 identity.bridge_states = (state_json,)
                 observed_profile = await strategy.verify_profile(app_runtime.browser, identity)
                 if not (observed_profile.get("sec_uid") or observed_profile.get("douyin_id")):
                     raise HTTPException(409, "无法核验扫码账号的平台 ID，请重新扫码或使用本机登录")
-            elif (is_xhs or is_rednote) and not creator:
+            elif is_xhs or is_rednote:
                 raw_observed = getattr(
                     identity, "observed_login_profile", {}) or {}
-                if isinstance(raw_observed, dict):
-                    observed_profile = (
-                        parse_rednote_self_user(raw_observed)
-                        if is_rednote
-                        else parse_xhs_self_user(raw_observed)
-                    )
+                if isinstance(raw_observed, dict) and raw_observed:
+                    if is_rednote:
+                        observed_profile = parse_rednote_self_user(raw_observed)
+                    elif creator:
+                        from app.platforms.xhs.creator_api import parse_creator_user
+                        observed_profile = parse_creator_user(raw_observed)
+                    else:
+                        observed_profile = parse_xhs_self_user(raw_observed)
             elif is_tiktok:
                 raw_observed = getattr(
                     identity, "observed_login_profile", {}) or {}
@@ -329,7 +334,11 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                         avatar=observed_profile.get("avatar", ""),
                         follower_count=observed_profile.get(
                             "follower_count", 0),
+                        following_count=observed_profile.get(
+                            "following_count", 0),
                         aweme_count=observed_profile.get("aweme_count", 0),
+                        total_favorited=observed_profile.get(
+                            "total_favorited", 0),
                         status="active",
                         profile_dir=tmp_profile,
                         proxy_id=(pool_row.id if pool_row else None),
@@ -400,6 +409,14 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                     acc.storage_state = state_json
                     if not acc.creator_storage_state:
                         acc.creator_storage_state = state_json
+                elif platform == "xhs":
+                    # 小红书主站登录后可直接经「创作中心」进入 creator.xiaohongshu.com，无需二次扫码；
+                    # 若主站登录顺带完成了创作者中心 SSO 同步或捕获到创作者 Cookie，则同步写入 creator_storage_state。
+                    from app.platforms.xhs import has_creator_cookies
+                    acc.storage_state = state_json
+                    xhs_creator_synced = identity.xhs_creator_sso_synced or has_creator_cookies(state_json)
+                    if xhs_creator_synced:
+                        acc.creator_storage_state = state_json
                 else:
                     acc.storage_state = state_json
                 if nickname:
@@ -416,9 +433,15 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                     acc.follower_count = (
                         observed_profile.get("follower_count")
                         or acc.follower_count)
+                    acc.following_count = (
+                        observed_profile.get("following_count")
+                        or acc.following_count)
                     acc.aweme_count = (
                         observed_profile.get("aweme_count")
                         or acc.aweme_count)
+                    acc.total_favorited = (
+                        observed_profile.get("total_favorited")
+                        or acc.total_favorited)
                 if acc.identity_mode == "native" and identity.ua:
                     acc.ua = identity.ua
                 acc.status = "active"
@@ -427,6 +450,8 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                         acc.xhs_creator_expired = False
                     else:
                         acc.xhs_read_expired = False
+                        if xhs_creator_synced:
+                            acc.xhs_creator_expired = False
                 acc.login_revision += 1
                 login_revision = acc.login_revision
                 acc.keepalive_note = "已更新登录信息"
@@ -435,6 +460,8 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                 saved_account_id = acc.id
                 saved_identity = app_runtime.browser.identity_for(acc) if verified_cookies else None
                 enqueue_login(s, acc, creator=creator, state=state_json)
+                if xhs_creator_synced:
+                    enqueue_login(s, acc, creator=True, state=state_json)
                 s.commit()
                 acc_id = saved_account_id
 
@@ -570,7 +597,9 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                     environment=login_environment,
                     warning=final_warning)
         else:
-            set_status(task_id, LoginStatus.EXPIRED, environment=login_environment)
+            closed = bool(identity and identity.login_abort_reason == "closed")
+            set_status(task_id, LoginStatus.EXPIRED, environment=login_environment,
+                       **({"hint": "登录窗口已关闭，未完成登录"} if closed else {}))
     except asyncio.CancelledError:
         cancelled = True
         raise
@@ -732,6 +761,11 @@ def _friendly_login_error(
             return (
                 "目标页面连接被重置或中断：所选代理可能拦截了国内站点流量或节点不稳定，"
                 "建议改选「本机直连」或更换中国大陆代理节点。"
+            )
+        if has_proxy and overseas:
+            return (
+                "经代理访问海外平台时连接被重置或无响应：该代理节点可能不可用、被目标站点断开，"
+                "或代理协议（HTTP / SOCKS5）与节点实际协议不匹配；请先在「代理池」测试连通性、核对协议或更换稳定境外节点。"
             )
         if overseas and not has_proxy:
             return "连接海外平台被重置：本机直连无法稳定访问该站点，建议绑定境外独立代理后重试。"

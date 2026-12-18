@@ -131,6 +131,6 @@ def relogin_uses_creator(account, scope):
         return scope == "creator"
     if platform == "xhs" and account.xhs_read_expired != account.xhs_creator_expired:
         return account.xhs_creator_expired
-    if platform in {"rednote", "kuaishou"}:
+    if platform in {"xhs", "rednote", "kuaishou"}:
         return bool(account.creator_storage_state) and not bool(account.storage_state)
     return bool(account.creator_storage_state)

@@ -982,12 +982,8 @@ async def relogin_start(account_id: int, scope: str = "auto"):
             if not acc:
                 raise HTTPException(404, "账号不存在")
             # 重登会清空旧认证 Cookie；完成扫码校验前账号不应继续显示“正常”。
-            other_scope_available = (
-                platform == "xhs" and (
-                    (not is_creator and has_publish_session(acc))
-                    or (is_creator and has_collection_session(acc))
-                )
-            )
+            # Main-site XHS relogin clears the entire browser cookie jar.
+            other_scope_available = platform == "xhs" and is_creator and has_collection_session(acc)
             if not other_scope_available:
                 acc.status = "invalid"
             if platform == "xhs":
@@ -995,6 +991,7 @@ async def relogin_start(account_id: int, scope: str = "auto"):
                     acc.xhs_creator_expired = True
                 else:
                     acc.xhs_read_expired = True
+                    acc.xhs_creator_expired = True
             acc.login_revision += 1
             s.add(acc)
             s.commit()

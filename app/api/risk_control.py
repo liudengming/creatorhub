@@ -115,6 +115,15 @@ def _account_risk_view(account: DouyinAccount, now: datetime, *,
     operation_not_before = (state.operation_not_before if state else None) if pacing_active else None
     session_rest_until = (state.session_rest_until if state else None) if pacing_active else None
     manual_review_required = bool(state and state.manual_review_required and cooldown_active)
+    verification_url = (
+        str(getattr(state, "verification_url", "") or "").strip()
+        if (
+            state is not None
+            and cooldown_active
+            and (manual_review_required or (cooldown_until and cooldown_until > now))
+        )
+        else ""
+    )
 
     status_code, status_label, status_tone = "normal", "正常", "success"
     if manual_review_required:
@@ -202,6 +211,7 @@ def _account_risk_view(account: DouyinAccount, now: datetime, *,
         "last_risk_at": _risk_iso(state.last_risk_at if state else None),
         "last_operation_at": _risk_iso(state.last_operation_at if state else None),
         "manual_review_required": manual_review_required,
+        "verification_url": verification_url,
         "retry_not_before": _risk_iso(retry_not_before),
         "operation_not_before": _risk_iso(operation_not_before),
         "session_rest_until": _risk_iso(session_rest_until),
@@ -672,6 +682,10 @@ async def clear_account_risk(account_id: int, body: metadata_service.RiskClearIn
             account_id, nudge=False)
     controller = app_runtime.engine.risk if app_runtime.engine else RiskController(app_runtime.cfg)
     controller.clear_account(account_id, reason=reason, actor=actor)
+    if app_runtime.engine is not None and callable(
+        getattr(app_runtime.engine, "clear_xhs_family_api_cooldown", None)
+    ):
+        app_runtime.engine.clear_xhs_family_api_cooldown(account_id=account_id)
     woken = app_runtime.engine._wake_deferred_tasks(account_id) if app_runtime.engine else 0
     _record_risk_admin_audit(
         "account_risk_cleared", actor=actor, account_id=account_id,

@@ -28,7 +28,7 @@ from app.platforms.rednote import RednoteApiError
 from app.platforms.tiktok import TikTokNativeClient, parse_tiktok_aweme, parse_tiktok_comment
 from app.platforms.tiktok.urls import video_url as tiktok_video_url
 from app.platforms.xhs import XhsApiError
-from app.risk import OperationKind, RiskCategory, classify_platform_error
+from app.risk import OperationKind, RiskCategory, classify_platform_error, extract_verification_url
 from app.settings import get_setting
 from app.transport_matrix import douyin_client_environment
 
@@ -375,6 +375,26 @@ class CommentWatchMixin:
                     # 同账号本轮后续监控命中相同闸门，提前结束本账号通道，留待下轮续扫。
                     if same_account_lane:
                         return
+                if aid and same_account_lane and isinstance(res, dict) and res.get("ok") is False:
+                    # 即便用户关闭了全局风控开关，命中账号级风控/安全验证/登录失效或用户手动关闭浏览器时，
+                    # 仍在本轮熔断同账号剩余监控任务，避免反复撞风控或连续弹起浏览器。
+                    err_cat = str(res.get("error_category") or "").strip().lower()
+                    err_sig = str(res.get("error_signal") or "").strip().lower()
+                    if not err_cat and res.get("error"):
+                        cat_obj, sig_val = classify_platform_error(res.get("error"))
+                        err_cat = cat_obj.value
+                        err_sig = err_sig or sig_val
+                    if err_cat in {"risk", "auth"} or err_sig == "browser_closed":
+                        remaining = len(lane_items) - index - 1
+                        if remaining > 0:
+                            log.warning(
+                                "评论监控账号 %s 命中 %s/%s，本轮熔断跳过同账号其余 %d 个监控任务",
+                                aid,
+                                err_cat or "business",
+                                err_sig or "-",
+                                remaining,
+                            )
+                        return
 
         lane_entries = list(lanes.items())
         if len(lane_entries) == 1:
@@ -416,6 +436,93 @@ class CommentWatchMixin:
                 use_scan_sem=not interactive_read)
         finally:
             self._inflight.discard(key)
+
+    @staticmethod
+    def _watch_trigger_url(
+        platform: str,
+        kind: str,
+        aweme_id: str,
+        sec_uid: str,
+        xsec_token: str = "",
+    ) -> str:
+        from urllib.parse import quote
+
+        pf = str(platform or "").strip().lower()
+        aid = str(aweme_id or "").strip()
+        uid = str(sec_uid or "").strip()
+        tok = str(xsec_token or "").strip()
+        if uid.startswith(("http://", "https://")):
+            return uid
+        if aid.startswith(("http://", "https://")):
+            return aid
+        if pf == "rednote":
+            if kind == "user" and uid:
+                base = f"https://www.rednote.com/zh/user/profile/{quote(uid, safe='')}"
+                return f"{base}?xsec_token={quote(tok, safe='')}&xsec_source=pc_feed" if tok else base
+            if aid:
+                base = f"https://www.rednote.com/zh/discovery/item/{quote(aid, safe='')}"
+                return f"{base}?xsec_token={quote(tok, safe='')}&xsec_source=pc_feed" if tok else base
+            return "https://www.rednote.com/zh"
+        if pf == "xhs":
+            if kind == "user" and uid:
+                base = f"https://www.xiaohongshu.com/user/profile/{quote(uid, safe='')}"
+                return f"{base}?xsec_token={quote(tok, safe='')}&xsec_source=pc_feed" if tok else base
+            if aid:
+                base = f"https://www.xiaohongshu.com/explore/{quote(aid, safe='')}"
+                return f"{base}?xsec_token={quote(tok, safe='')}&xsec_source=pc_feed" if tok else base
+            return "https://www.xiaohongshu.com/explore"
+        if pf == "douyin":
+            if kind == "user" and uid:
+                return f"https://www.douyin.com/user/{quote(uid, safe='')}"
+            if aid:
+                return f"https://www.douyin.com/video/{quote(aid, safe='')}"
+            return "https://www.douyin.com/"
+        if pf == "kuaishou":
+            if kind == "user" and uid:
+                return f"https://www.kuaishou.com/profile/{quote(uid, safe='')}"
+            if aid:
+                return f"https://www.kuaishou.com/short-video/{quote(aid, safe='')}"
+            return "https://www.kuaishou.com/"
+        if pf == "bilibili":
+            if kind == "user" and uid:
+                return f"https://space.bilibili.com/{quote(uid, safe='')}"
+            if aid:
+                return f"https://www.bilibili.com/video/{quote(aid, safe='')}"
+            return "https://www.bilibili.com/"
+        if pf == "tiktok":
+            u_clean = uid.lstrip("@")
+            if aid and u_clean:
+                return f"https://www.tiktok.com/@{quote(u_clean, safe='')}/video/{quote(aid, safe='')}"
+            if u_clean:
+                return f"https://www.tiktok.com/@{quote(u_clean, safe='')}"
+            return "https://www.tiktok.com/"
+        if pf == "instagram":
+            u_clean = uid.lstrip("@")
+            if kind == "user" and u_clean:
+                return f"https://www.instagram.com/{quote(u_clean, safe='')}/"
+            if aid:
+                return f"https://www.instagram.com/p/{quote(aid, safe='')}/"
+            return "https://www.instagram.com/"
+        if pf == "twitter":
+            u_clean = uid.lstrip("@")
+            if kind == "user" and u_clean:
+                return f"https://x.com/{quote(u_clean, safe='')}"
+            if aid:
+                return f"https://x.com/i/web/status/{quote(aid, safe='')}"
+            return "https://x.com/home"
+        if pf == "facebook":
+            if uid:
+                return f"https://www.facebook.com/{quote(uid.lstrip('/'), safe='/')}"
+            if aid:
+                return f"https://www.facebook.com/{quote(aid, safe='')}"
+            return "https://www.facebook.com/"
+        if pf == "youtube":
+            if kind == "user" and uid:
+                return f"https://www.youtube.com/{uid}" if uid.startswith("@") else f"https://www.youtube.com/channel/{quote(uid, safe='')}"
+            if aid:
+                return f"https://www.youtube.com/watch?v={quote(aid, safe='')}"
+            return "https://www.youtube.com/"
+        return ""
 
     async def _scan_comment_watch_locked(self, watch_id: int) -> dict:
         with get_session() as s:
@@ -707,6 +814,18 @@ class CommentWatchMixin:
                                              .where(CommentRecord.watch_id == watch_id)).all())
                 s.add(w); s.commit()
         res = {"ok": not error, "new_comments": total_new, "error": error}
+        if error:
+            err_cat, err_sig = classify_platform_error(error)
+            res["error_category"] = err_cat.value
+            res["error_signal"] = err_sig
+            fallback_vurl = self._watch_trigger_url(
+                platform, kind, aweme_id, sec_uid, xsec_token
+            )
+            v_url = extract_verification_url(
+                error, platform, fallback_url=fallback_vurl
+            )
+            if v_url:
+                res["verification_url"] = v_url
         if scan_hint:
             res["hint"] = scan_hint
         return res
@@ -1120,6 +1239,8 @@ class CommentWatchMixin:
         err = browser_err or err
         if err:
             log.info("评论监控(视频)%s: %s", aweme_id, err)
+            if not raw:
+                self._raise_if_fatal_work_error(err)
         fresh = [c for c in (parse_comment(rc) for rc in raw) if c]
         n = await self._ingest(
             watch_id, aweme_id, fresh, name, work_desc or name, first_scan,
@@ -1148,6 +1269,9 @@ class CommentWatchMixin:
                     log.info("评论监控(账号)API 失败 %s: %s", sec_uid, exc)
                     raise
         if not items and cfg.douyin_read_mode != "api":
+            err_cat = classify_platform_error(err)[0] if err else RiskCategory.BUSINESS
+            if err_cat in {RiskCategory.AUTH, RiskCategory.RISK}:
+                raise RuntimeError(f"douyin_api_works:{err}")
             items, author, browser_err = await fetch_videos(
                 self.browser, identity, sec_uid, set(), max_scrolls=4,
                 block_media=cfg.block_media_resources)
@@ -1156,6 +1280,8 @@ class CommentWatchMixin:
             raise RuntimeError(f"douyin_api_works:{err}")
         if err:
             log.info("评论监控(账号)%s: %s", sec_uid, err)
+            if not items:
+                self._raise_if_fatal_work_error(err)
         cutoff = int(time.time()) - settings["recent_days"] * 86400
         works = []
         author_nick = str((author or {}).get("nickname") or "") if isinstance(author, dict) else ""
@@ -1199,6 +1325,8 @@ class CommentWatchMixin:
                                            block_media=cfg.block_media_resources)
         if err:
             log.info("评论监控(快手作品)%s: %s", photo_id, err)
+            if not raw:
+                self._raise_if_fatal_work_error(err)
         fresh = [c for c in (parse_ks_comment(rc) for rc in flatten_ks_comments(raw)) if c]
         n = await self._ingest(watch_id, photo_id, fresh, name, name, first_scan,
                                platform="kuaishou")
@@ -1213,6 +1341,8 @@ class CommentWatchMixin:
                                                    block_media=cfg.block_media_resources)
         if err:
             log.info("评论监控(快手账号)%s: %s", user_id, err)
+            if not items:
+                self._raise_if_fatal_work_error(err)
         works = []
         cutoff = int(time.time()) - settings["recent_days"] * 86400
         for feed in items:
@@ -1235,9 +1365,11 @@ class CommentWatchMixin:
                 continue
             await pacer.step()
             known, _, _ = self._load_work_known_and_watermark(watch_id, pid)
-            raw, _e = await fetch_ks_comments(self.browser, identity, pid, known,
-                                              max_scrolls=eff_scrolls,
-                                              block_media=cfg.block_media_resources)
+            raw, k_err = await fetch_ks_comments(self.browser, identity, pid, known,
+                                                 max_scrolls=eff_scrolls,
+                                                 block_media=cfg.block_media_resources)
+            if k_err and not raw:
+                self._raise_if_fatal_work_error(k_err)
             fresh = [c for c in (parse_ks_comment(rc) for rc in flatten_ks_comments(raw)) if c]
             total += await self._ingest(
                 watch_id, pid, fresh, name, desc, first_scan,
@@ -1330,6 +1462,8 @@ class CommentWatchMixin:
             block_media=cfg.block_media_resources)
         if err:
             log.info("评论监控(视频号作品)%s: %s", resolved_oid, err)
+            if not raw:
+                self._raise_if_fatal_work_error(err)
         fresh = [
             c for c in (parse_channels_comment(rc) for rc in flatten_channels_comments(raw))
             if c and c["comment_id"] not in known
@@ -1455,7 +1589,7 @@ class CommentWatchMixin:
             if native.compatible:
                 raw = native.items
                 native_error = native.error or ""
-            elif mode == "native":
+            elif mode == "native" or native.category in {"auth_failure", "verification_required"}:
                 raise RuntimeError(native.error or "TikTok 离线评论接口不可用")
             else:
                 native_error = native.error or native.category
