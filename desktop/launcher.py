@@ -181,11 +181,7 @@ def _serve(home: Path, session: str, install_browser: bool) -> int:
     os.environ.setdefault("CREATORHUB_LOG_DIR", str(home / "logs"))
     os.environ.pop("DY_CONFIG_PATH", None)
     os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(home / "browsers")
-    docs = resources() / "desktop-guide"
-    if docs.is_dir():
-        os.environ["CREATORHUB_DESKTOP"] = "1"
-    else:
-        os.environ.pop("CREATORHUB_DESKTOP", None)
+    os.environ["CREATORHUB_DESKTOP"] = "1"
     # Opening the workbench must not wait for a browser download. BrowserManager
     # prepares Chromium only when a compatible local browser is actually needed.
     os.environ["CREATORHUB_BROWSER_AUTO_INSTALL"] = "1" if install_browser else "0"
@@ -194,8 +190,9 @@ def _serve(home: Path, session: str, install_browser: bool) -> int:
     import uvicorn
 
     docs = resources() / "desktop-guide"
-    if docs.exists():
+    if docs.is_dir():
         app.mount("/guide", StaticFiles(directory=str(docs), html=True), name="desktop-guide")
+        app.state.desktop_guide = True
 
     @app.get("/_desktop/ready", include_in_schema=False)
     async def desktop_ready():

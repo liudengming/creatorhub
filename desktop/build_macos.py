@@ -19,6 +19,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from desktop.bundle_config import dependency_options, node_module_data
+from desktop.installer_assets import APP_DISPLAY_NAME, render_brand_icon
 from desktop.release import version_key
 
 MACHO_MAGIC = {b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe",
@@ -66,13 +67,12 @@ def main():
         raise SystemExit("Run on macOS with a Python interpreter matching --arch")
     if args.notary_profile and not args.identity:
         raise SystemExit("Notarization requires a Developer ID identity")
-    from desktop.ui import brand_image
     from preview.build_preview import build_guide
     staging = ROOT / "build" / f"macos-{args.arch}"
     output = ROOT / "dist" / f"macos-{args.arch}"
     staging.mkdir(parents=True, exist_ok=True)
     output.mkdir(parents=True, exist_ok=True)
-    brand_image(1024).save(staging / "CreatorHub.icns")
+    render_brand_icon(1024).save(staging / "CreatorHub.icns")
     build_guide(staging / "desktop-guide")
     (staging / "desktop-version.txt").write_text(args.version, encoding="utf-8")
     (staging / "build-runtime.json").write_text(json.dumps({
@@ -86,7 +86,8 @@ def main():
                "--osx-bundle-identifier", "io.github.creatorhub.desktop"]
     command += dependency_options("macos")
     for source, destination in ((ROOT / "config.example.yaml", "."), (ROOT / "LICENSE", "."), node_module_data(ROOT),
-            (ROOT / "desktop/web", "desktop/web"), (staging / "desktop-version.txt", "."),
+            (ROOT / "desktop/web", "desktop/web"), (ROOT / "frontend/favicon.ico", "frontend"),
+            (staging / "desktop-version.txt", "."),
             (staging / "build-runtime.json", "."), (staging / "desktop-guide", "desktop-guide")):
         command += ["--add-data", f"{source}:{destination}"]
     command += [str(ROOT / "desktop/launcher.py")]
@@ -95,7 +96,8 @@ def main():
     plist_path = bundle / "Contents/Info.plist"
     with plist_path.open("rb") as stream:
         info = plistlib.load(stream)
-    info.update(CFBundleShortVersionString=args.version, CFBundleVersion=args.version,
+    info.update(CFBundleDisplayName=APP_DISPLAY_NAME, CFBundleName=APP_DISPLAY_NAME,
+                CFBundleShortVersionString=args.version, CFBundleVersion=args.version,
                 NSHighResolutionCapable=True, LSMinimumSystemVersion="13.0")
     with plist_path.open("wb") as stream:
         plistlib.dump(info, stream)
@@ -113,9 +115,9 @@ def main():
     prefix = "CreatorHub-Setup" if verified else "CreatorHub-UNTESTED"
     dmg = output / f"{prefix}-{args.version}-macos-{args.arch}.dmg"
     with tempfile.TemporaryDirectory(prefix="dmg-", dir=staging) as temp:
-        shutil.copytree(bundle, Path(temp) / "CreatorHub.app", symlinks=True)
+        shutil.copytree(bundle, Path(temp) / f"{APP_DISPLAY_NAME}.app", symlinks=True)
         (Path(temp) / "Applications").symlink_to("/Applications", target_is_directory=True)
-        subprocess.run(["hdiutil", "create", "-volname", "CreatorHub", "-srcfolder", temp,
+        subprocess.run(["hdiutil", "create", "-volname", APP_DISPLAY_NAME, "-srcfolder", temp,
                         "-format", "UDZO", "-ov", str(dmg)], check=True)
     if args.identity:
         subprocess.run(["codesign", "--sign", args.identity, "--timestamp", str(dmg)], check=True)

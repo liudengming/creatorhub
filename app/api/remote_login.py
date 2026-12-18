@@ -108,6 +108,8 @@ def _expire(session: RemoteLogin):
 
 @router.get("/api/login/remote/capabilities")
 async def remote_login_capabilities():
+    if os.environ.get("CREATORHUB_DESKTOP") == "1":
+        return {}
     return remote_login_scopes()
 
 
@@ -121,6 +123,8 @@ async def start_remote_login(
     browser_runtime_id: str = "",
     fingerprint: dict | None = None,
 ):
+    if os.environ.get("CREATORHUB_DESKTOP") == "1":
+        raise HTTPException(404, "桌面版请使用本机扫码登录")
     if browser_backend == "adspower":
         raise HTTPException(409, "AdsPower 环境请使用本机扫码")
     if runtime.browser is None:

@@ -6,7 +6,7 @@ import logging
 import os
 from html import escape
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse
 
 from app import runtime as app_runtime
@@ -31,12 +31,16 @@ def _disabled_routes() -> str:
 
 # ─────────── 前端 ───────────
 @router.get("/", response_class=HTMLResponse)
-async def index():
+async def index(request: Request):
     html = (app_runtime.WEB_DIR / "index.html").read_text(encoding="utf-8")
     html = html.replace('<body>', f'<body data-disabled-routes="{_disabled_routes()}">', 1)
     if os.environ.get("CREATORHUB_DESKTOP") == "1":
-        html = html.replace('data-guide-base="https://3441293738.github.io/creatorhub/guide/"',
-                            'data-guide-base="/guide/"')
+        if getattr(request.app.state, "desktop_guide", False):
+            html = html.replace('data-guide-base="https://3441293738.github.io/creatorhub/guide/"',
+                                'data-guide-base="/guide/"')
+        html = html.replace("<title>创作者中心</title>", "<title>会火创作者中心</title>")
+        html = html.replace('<h1>创作者中心<span class="badge-lite">',
+                            '<h1>会火创作者中心<span class="badge-lite">')
     # Version all local UI assets, including pre-paint appearance boot and CSS.
     try:
         for asset in ("app.js", "submissions.js", "appearance.js", "appearance.css", "workspace-ui.js", "workbench.js", "workbench.css", "agent.css", "sidebar-groups.js", "sidebar-groups.css"):

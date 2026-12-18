@@ -1,15 +1,13 @@
-"""Deterministic brand graphics for desktop executables and Inno Setup wizard.
-
-Renders CreatorHub's prism-play mark using fast Pillow primitives only (no SVG
-or Cairo runtime), including multi-DPI wizard bitmaps for 100%-200% displays.
-"""
+"""Shared desktop branding and multi-DPI Windows installer artwork."""
 from __future__ import annotations
 
 import argparse
 import math
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+APP_DISPLAY_NAME = "会火创作者中心"
 
 SMALL_SIZES = ((100, 58), (150, 97), (200, 124))
 BANNER_SIZES = ((100, 164, 314), (150, 246, 471), (200, 328, 628))
@@ -25,152 +23,13 @@ def _lerp_color(c1: tuple[int, int, int], c2: tuple[int, int, int], t: float) ->
     )
 
 
-def _diagonal_gradient(width: int, height: int, top_c: tuple[int, int, int], bot_c: tuple[int, int, int]):
-    """Create a smooth diagonal RGBA gradient using C-accelerated Pillow resize."""
+def render_brand_icon(size: int = 256):
+    """Read the same logo used by the Web workbench and preserve its alpha channel."""
     from PIL import Image
 
-    grid = 64
-    small = Image.new("RGBA", (grid, grid))
-    px = small.load()
-    for y in range(grid):
-        ty = y / (grid - 1)
-        for x in range(grid):
-            tx = x / (grid - 1)
-            t = ty * 0.8 + tx * 0.2
-            px[x, y] = (*_lerp_color(top_c, bot_c, t), 255)
-    return small.resize((width, height), Image.Resampling.BILINEAR)
-
-
-def _ring_color(t: float, *, dark: bool = False) -> tuple[int, int, int]:
-    cyan = (37, 244, 238) if dark else (6, 182, 212)
-    blue = (94, 162, 255) if dark else (79, 124, 255)
-    rose = (254, 44, 85)
-    if t <= 0.5:
-        return _lerp_color(cyan, blue, t / 0.5)
-    return _lerp_color(blue, rose, (t - 0.5) / 0.5)
-
-
-def _draw_rounded_triangle(draw, points: list[tuple[float, float]], radius: float, fill: tuple[int, int, int, int]):
-    """Draw a triangle with rounded vertices matching the brand SVG play core."""
-    inset = []
-    count = len(points)
-    for index in range(count):
-        prev_pt = points[(index - 1) % count]
-        curr_pt = points[index]
-        next_pt = points[(index + 1) % count]
-        v1 = (prev_pt[0] - curr_pt[0], prev_pt[1] - curr_pt[1])
-        v2 = (next_pt[0] - curr_pt[0], next_pt[1] - curr_pt[1])
-        len1 = math.hypot(*v1)
-        len2 = math.hypot(*v2)
-        u1 = (v1[0] / len1, v1[1] / len1)
-        u2 = (v2[0] / len2, v2[1] / len2)
-        bisector = (u1[0] + u2[0], u1[1] + u2[1])
-        bis_len = math.hypot(*bisector)
-        half_angle = math.acos(max(-1.0, min(1.0, u1[0] * u2[0] + u1[1] * u2[1]))) / 2.0
-        dist = radius / max(0.25, math.sin(half_angle))
-        center = (curr_pt[0] + bisector[0] / bis_len * dist, curr_pt[1] + bisector[1] / bis_len * dist)
-        tangent = radius / max(0.25, math.tan(half_angle))
-        p1 = (curr_pt[0] + u1[0] * tangent, curr_pt[1] + u1[1] * tangent)
-        p2 = (curr_pt[0] + u2[0] * tangent, curr_pt[1] + u2[1] * tangent)
-        inset.append((center, p1, p2))
-
-    polygon = []
-    for center, p1, p2 in inset:
-        polygon.extend([p1, p2])
-        draw.ellipse((center[0] - radius, center[1] - radius, center[0] + radius, center[1] + radius), fill=fill)
-    draw.polygon(polygon, fill=fill)
-
-
-def _draw_prism_glyph(image, cx: float, cy: float, scale: float, *, dark: bool = False):
-    """Draw the CreatorHub C-arc, play core and accent beacon centered at (cx, cy)."""
-    from PIL import Image, ImageDraw
-
-    draw = ImageDraw.Draw(image)
-    ring_r = 74.0 * scale
-    stroke_r = 11.0 * scale
-    start_deg = 42.0
-    end_deg = 318.0
-    steps = max(180, int((end_deg - start_deg) * 2.5))
-    for step in range(steps + 1):
-        t = step / steps
-        angle = math.radians(start_deg + (end_deg - start_deg) * t)
-        px = cx + ring_r * math.cos(angle)
-        py = cy + ring_r * math.sin(angle)
-        rgb = _ring_color(1.0 - t, dark=dark)
-        draw.ellipse((px - stroke_r, py - stroke_r, px + stroke_r, py + stroke_r), fill=(*rgb, 255))
-
-    tri_base = [
-        (cx + (94.0 - 128.0) * scale, cy + (95.0 - 128.0) * scale),
-        (cx + (155.0 - 128.0) * scale, cy + (128.0 - 128.0) * scale),
-        (cx + (94.0 - 128.0) * scale, cy + (161.0 - 128.0) * scale),
-    ]
-    corner_r = 6.5 * scale
-    if dark:
-        overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
-        ov_draw = ImageDraw.Draw(overlay)
-        _draw_rounded_triangle(
-            ov_draw,
-            [(x - 4.0 * scale, y) for x, y in tri_base],
-            corner_r,
-            (37, 244, 238, 92),
-        )
-        _draw_rounded_triangle(
-            ov_draw,
-            [(x + 4.0 * scale, y) for x, y in tri_base],
-            corner_r,
-            (254, 44, 85, 92),
-        )
-        image.alpha_composite(overlay)
-        draw = ImageDraw.Draw(image)
-        _draw_rounded_triangle(draw, tri_base, corner_r, (255, 255, 255, 255))
-    else:
-        _draw_rounded_triangle(draw, tri_base, corner_r, (20, 22, 28, 255))
-
-    dot_x = cx + (198.0 - 128.0) * scale
-    dot_y = cy
-    outer_r = 15.0 * scale
-    inner_r = 6.2 * scale
-    beacon = (37, 244, 238, 255) if dark else (254, 44, 85, 255)
-    draw.ellipse((dot_x - outer_r, dot_y - outer_r, dot_x + outer_r, dot_y + outer_r), fill=beacon)
-    draw.ellipse((dot_x - inner_r, dot_y - inner_r, dot_x + inner_r, dot_y + inner_r), fill=(255, 255, 255, 255))
-
-
-def render_brand_icon(size: int = 256, *, dark: bool = False):
-    """Render an RGBA CreatorHub squircle icon at the requested pixel size."""
-    from PIL import Image, ImageDraw
-
-    canvas_size = max(512, min(1024, size * 4)) if size <= 256 else size * 2
-    scale = canvas_size / 256.0
-    bg = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
-
-    top_c = (23, 29, 43) if dark else (255, 255, 255)
-    bot_c = (9, 12, 19) if dark else (238, 242, 248)
-    grad = _diagonal_gradient(canvas_size, canvas_size, top_c, bot_c)
-
-    mask = Image.new("L", (canvas_size, canvas_size), 0)
-    pad = int(round(8 * scale))
-    radius = int(round(56 * scale))
-    ImageDraw.Draw(mask).rounded_rectangle(
-        (pad, pad, canvas_size - 1 - pad, canvas_size - 1 - pad),
-        radius=radius,
-        fill=255,
-    )
-    bg.paste(grad, (0, 0), mask)
-
-    border_color = (255, 255, 255, 42) if dark else (217, 223, 236, 255)
-    border_layer = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
-    ImageDraw.Draw(border_layer).rounded_rectangle(
-        (pad + int(scale), pad + int(scale), canvas_size - 1 - pad - int(scale), canvas_size - 1 - pad - int(scale)),
-        radius=max(4, radius - int(scale)),
-        outline=border_color,
-        width=max(2, int(round(2.2 * scale))),
-    )
-    bg.alpha_composite(border_layer)
-
-    _draw_prism_glyph(bg, canvas_size / 2.0, canvas_size / 2.0, scale, dark=dark)
-    if size != canvas_size:
-        return bg.resize((size, size), Image.Resampling.LANCZOS)
-    return bg
+    root = Path(getattr(sys, "_MEIPASS", ROOT))
+    with Image.open(root / "frontend" / "favicon.ico") as logo:
+        return logo.convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
 
 
 def render_wizard_small_bmp(size: int):
@@ -179,7 +38,7 @@ def render_wizard_small_bmp(size: int):
 
     base = Image.new("RGBA", (size, size), (255, 255, 255, 255))
     icon_size = max(24, int(round(size * 0.86)))
-    icon = render_brand_icon(icon_size, dark=False)
+    icon = render_brand_icon(icon_size)
     offset = (size - icon_size) // 2
     base.alpha_composite(icon, (offset, offset))
     return base.convert("RGB")
@@ -251,7 +110,7 @@ def render_wizard_banner_bmp(width: int, height: int):
     canvas.alpha_composite(overlay)
 
     emblem_size = int(round(w * 0.56))
-    emblem = render_brand_icon(emblem_size, dark=True)
+    emblem = render_brand_icon(emblem_size)
     canvas.alpha_composite(emblem, ((w - emblem_size) // 2, int(round(cy - emblem_size / 2))))
 
     return canvas.resize((width, height), Image.Resampling.LANCZOS).convert("RGB")
@@ -264,7 +123,7 @@ def write_installer_assets(output_dir: Path) -> dict[str, Path]:
     written: dict[str, Path] = {}
 
     ico_path = output_dir / "CreatorHub.ico"
-    render_brand_icon(256, dark=False).save(ico_path, sizes=ICO_SIZES)
+    render_brand_icon(256).save(ico_path, sizes=ICO_SIZES)
     written["icon"] = ico_path
 
     for dpi, dim in SMALL_SIZES:

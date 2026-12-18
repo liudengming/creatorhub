@@ -58,6 +58,7 @@ def main():
                                 (helper, "desktop"),
                                 (ROOT / "desktop" / "languages" / "ChineseSimplified-LICENSE.txt", "desktop/licenses"),
                                 (ROOT / "desktop" / "web", "desktop/web"),
+                                (ROOT / "frontend" / "favicon.ico", "frontend"),
                                 (staging / "desktop-version.txt", "."),
                                 (staging / "build-runtime.json", "."),
                                 (staging / "desktop-guide", "desktop-guide")):

@@ -50,6 +50,8 @@ class Controller:
         self.hide_window = None
         self.exit_window = None
         self.export_file = None
+        self.open_workbench = webbrowser.open
+        self.close_workbench = None
         self.exiting = False
         self.install_dir = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else None
         self.updates = UpdateChecker(version(), home / "runtime" / "updates", self.install_dir,
@@ -191,7 +193,10 @@ class Controller:
                         auto_open = not ready and self.preferences["open_on_ready"]
                     ready = True
                     if auto_open:
-                        webbrowser.open(url)
+                        try:
+                            self.open_workbench(url)
+                        except Exception:
+                            self.event("工作台窗口未打开", "可在启动中心再次点击「打开工作台」。", "warning")
                 except (OSError, ValueError, KeyError):
                     failed_checks += 1
                     if ready and failed_checks == 3:
@@ -199,6 +204,8 @@ class Controller:
                         self.event("本地服务暂未响应", "保留当前状态，等待连接恢复或停止后重试。", "warning")
             if self.cancel.is_set():
                 self.change("stopping", "正在结束本地任务并释放浏览器，请稍候。")
+                if self.close_workbench:
+                    self.close_workbench()
                 (self.home / "runtime" / f"{session}.stop").touch()
                 try:
                     process.wait(timeout=30)
@@ -226,6 +233,8 @@ class Controller:
                 elif self.process is not None:
                     self.phase = "error"
                     self.detail = "服务尚未完全退出，请再次尝试停止。"
+            if self.close_workbench:
+                self.close_workbench()
             if self.exiting and self.exit_window and self.process is None:
                 self.exit_window()
 
@@ -447,7 +456,7 @@ class Controller:
                 url = self.url if self.phase == "ready" else None
             if not url:
                 raise ValueError("本地服务尚未就绪，请先启动或等待连接恢复。")
-            webbrowser.open(url)
+            self.open_workbench(url)
         elif name in {"open_data", "open_logs"}:
             open_folder(self.home if name == "open_data" else self.home / "logs")
         elif name == "open_install":
