@@ -28,9 +28,12 @@ from app.platforms.youtube import (
     has_youtube_login_cookies,
     parse_youtube_credential_input,
 )
-from app.profiles import assign_proxy_from_pool, ensure_identity, inspect_account_proxy_risk
+from app.profiles import assign_proxy_from_pool, inspect_account_proxy_risk
 from app.services import account_profiles as account_profiles_service
 from app.services import login_flows as login_flows_service
+from app.services.account_sessions import (
+    READ_SESSION_FIELDS, SHARED_SESSION_FIELDS, find_session_account, persist_account_session,
+)
 from app.services.login_tasks import TERMINAL, running, start_login
 
 router = APIRouter()
@@ -421,21 +424,7 @@ async def login_cookie(body: CookieIn):
         )
 
         with get_session() as s:
-            acc = None
-            if resolved_uid:
-                acc = s.exec(
-                    select(DouyinAccount).where(
-                        DouyinAccount.platform == "youtube",
-                        DouyinAccount.uid == resolved_uid,
-                    )
-                ).first()
-            if acc is None and resolved_handle:
-                acc = s.exec(
-                    select(DouyinAccount).where(
-                        DouyinAccount.platform == "youtube",
-                        DouyinAccount.sec_uid == resolved_handle,
-                    )
-                ).first()
+            acc = find_session_account(s, "youtube", uid=resolved_uid, sec_uid=resolved_handle)
             if acc is None:
                 acc = DouyinAccount(
                     nickname=resolved_nick,
@@ -447,10 +436,6 @@ async def login_cookie(body: CookieIn):
             elif prof.get("nickname"):
                 acc.nickname = str(prof["nickname"]).strip()
 
-            acc.cookie = final_cookie_str
-            acc.storage_state = final_state
-            acc.creator_storage_state = final_state
-            acc.login_revision += 1
             if resolved_uid:
                 acc.uid = resolved_uid
             if resolved_handle:
@@ -467,10 +452,13 @@ async def login_cookie(body: CookieIn):
                 acc.status = "verify"
             if not acc.proxy and probe_proxy:
                 acc.proxy = probe_proxy
-            s.add(acc); s.commit(); s.refresh(acc)
-            ensure_identity(acc, app_runtime.cfg, session=s, assign_proxy=True)
+            persist_account_session(
+                s, acc, final_state, fields=SHARED_SESSION_FIELDS, cookie=final_cookie_str,
+                assign_proxy=True,
+            )
             _finalize_imported_account_identity(acc)
-            s.add(acc); s.commit(); s.refresh(acc)
+            s.commit()
+            s.refresh(acc)
             proxy_warns = inspect_account_proxy_risk(
                 s,
                 platform="youtube",
@@ -541,21 +529,7 @@ async def login_cookie(body: CookieIn):
         )
 
         with get_session() as s:
-            acc = None
-            if resolved_uid:
-                acc = s.exec(
-                    select(DouyinAccount).where(
-                        DouyinAccount.platform == "facebook",
-                        DouyinAccount.uid == resolved_uid,
-                    )
-                ).first()
-            if acc is None and resolved_handle:
-                acc = s.exec(
-                    select(DouyinAccount).where(
-                        DouyinAccount.platform == "facebook",
-                        DouyinAccount.sec_uid == resolved_handle,
-                    )
-                ).first()
+            acc = find_session_account(s, "facebook", uid=resolved_uid, sec_uid=resolved_handle)
             if acc is None:
                 acc = DouyinAccount(
                     nickname=resolved_nick,
@@ -567,10 +541,6 @@ async def login_cookie(body: CookieIn):
             elif prof.get("nickname"):
                 acc.nickname = str(prof["nickname"]).strip()
 
-            acc.cookie = final_cookie_str
-            acc.storage_state = final_state
-            acc.creator_storage_state = final_state
-            acc.login_revision += 1
             if resolved_uid:
                 acc.uid = resolved_uid
             if resolved_handle:
@@ -587,10 +557,13 @@ async def login_cookie(body: CookieIn):
                 acc.status = "verify"
             if not acc.proxy and probe_proxy:
                 acc.proxy = probe_proxy
-            s.add(acc); s.commit(); s.refresh(acc)
-            ensure_identity(acc, app_runtime.cfg, session=s, assign_proxy=True)
+            persist_account_session(
+                s, acc, final_state, fields=SHARED_SESSION_FIELDS, cookie=final_cookie_str,
+                assign_proxy=True,
+            )
             _finalize_imported_account_identity(acc)
-            s.add(acc); s.commit(); s.refresh(acc)
+            s.commit()
+            s.refresh(acc)
             proxy_warns = inspect_account_proxy_risk(
                 s,
                 platform="facebook",
@@ -693,21 +666,7 @@ async def login_cookie(body: CookieIn):
         )
 
         with get_session() as s:
-            acc = None
-            if resolved_uid:
-                acc = s.exec(
-                    select(DouyinAccount).where(
-                        DouyinAccount.platform == "twitter",
-                        DouyinAccount.uid == resolved_uid,
-                    )
-                ).first()
-            if acc is None and resolved_sn:
-                acc = s.exec(
-                    select(DouyinAccount).where(
-                        DouyinAccount.platform == "twitter",
-                        DouyinAccount.douyin_id == resolved_sn,
-                    )
-                ).first()
+            acc = find_session_account(s, "twitter", uid=resolved_uid, handle=resolved_sn)
             if acc is None:
                 acc = DouyinAccount(
                     nickname=resolved_nick,
@@ -726,10 +685,6 @@ async def login_cookie(body: CookieIn):
             elif prof.get("nickname"):
                 acc.nickname = str(prof["nickname"]).strip()
 
-            acc.cookie = final_cookie_str
-            acc.storage_state = final_state
-            acc.creator_storage_state = final_state
-            acc.login_revision += 1
             if resolved_uid:
                 acc.uid = resolved_uid
             if resolved_sn:
@@ -747,10 +702,13 @@ async def login_cookie(body: CookieIn):
                 acc.status = "verify"
             if not acc.proxy and probe_proxy:
                 acc.proxy = probe_proxy
-            s.add(acc); s.commit(); s.refresh(acc)
-            ensure_identity(acc, app_runtime.cfg, session=s, assign_proxy=True)
+            persist_account_session(
+                s, acc, final_state, fields=SHARED_SESSION_FIELDS, cookie=final_cookie_str,
+                assign_proxy=True,
+            )
             _finalize_imported_account_identity(acc)
-            s.add(acc); s.commit(); s.refresh(acc)
+            s.commit()
+            s.refresh(acc)
             proxy_warns = inspect_account_proxy_risk(
                 s,
                 platform="twitter",
@@ -777,14 +735,16 @@ async def login_cookie(body: CookieIn):
         allocated_proxy = assign_proxy_from_pool(s, app_runtime.cfg, platform=platform)
         acc = DouyinAccount(
             nickname=body.nickname or "Cookie账号", platform=platform,
-            identity_mode="native", cookie=body.cookie.strip(), storage_state=state,
-            proxy=allocated_proxy,
-            require_proxy=False,
-            creator_storage_state=(state if platform in {"bilibili", "rednote", "instagram", "twitter", "facebook", "youtube"} else ""))
-        s.add(acc); s.commit(); s.refresh(acc)
-        ensure_identity(acc, app_runtime.cfg, session=s, assign_proxy=True)
+            identity_mode="native", proxy=allocated_proxy, require_proxy=False,
+        )
+        shared = platform in {"bilibili", "rednote", "instagram"}
+        persist_account_session(
+            s, acc, state, fields=SHARED_SESSION_FIELDS if shared else READ_SESSION_FIELDS,
+            cookie=body.cookie.strip(), increment_revision=False, assign_proxy=True,
+        )
         _finalize_imported_account_identity(acc)
-        s.add(acc); s.commit(); s.refresh(acc)
+        s.commit()
+        s.refresh(acc)
         proxy_warns = inspect_account_proxy_risk(
             s,
             platform=platform,

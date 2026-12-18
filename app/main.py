@@ -9,6 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from . import runtime
 from .api import register_routes
 from .api.remote_login import router as remote_login_router
+from .api.reporting import router as reporting_router
 from .local_access import LocalAccessMiddleware
 from .logging_setup import RequestLoggingMiddleware
 from .services.lifecycle import lifespan
@@ -58,6 +59,7 @@ def create_app() -> FastAPI:
     application.add_middleware(RequestLoggingMiddleware, cfg_getter=lambda: runtime.cfg)
     register_routes(application)
     application.include_router(remote_login_router)
+    application.include_router(reporting_router)
     application.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
     return application
 

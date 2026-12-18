@@ -252,11 +252,19 @@ class RiskControlConfig:
 
 
 @dataclass
+class ReportingConfig:
+    endpoint: str = ""
+    receive_enabled: bool = False
+    workers: int = 2
+
+
+@dataclass
 class Config:
     server: ServerConfig = field(default_factory=ServerConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     engine: EngineConfig = field(default_factory=EngineConfig)
     risk_control: RiskControlConfig = field(default_factory=RiskControlConfig)
+    reporting: ReportingConfig = field(default_factory=ReportingConfig)
     db_path: str = "./data/creatorhub.db"
     proxies: List[str] = field(default_factory=list)  # 代理池;建号时一号一代理 sticky 分配
 
@@ -268,6 +276,14 @@ def load_config(path: str | None = None) -> Config:
     p = Path(path)
     if p.exists():
         raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+        reporting = raw.get("reporting", {}) or {}
+        cfg.reporting = ReportingConfig(**{
+            key: reporting[key] for key in ReportingConfig.__dataclass_fields__ if key in reporting
+        })
+        if (type(cfg.reporting.workers) is not int or not 1 <= cfg.reporting.workers <= 8
+                or type(cfg.reporting.receive_enabled) is not bool
+                or not isinstance(cfg.reporting.endpoint, str)):
+            raise ValueError("reporting 配置无效")
         s = raw.get("server", {})
         cfg.server = ServerConfig(**{k: s[k] for k in ("host", "port") if k in s})
         e = raw.get("engine", {})

@@ -33,6 +33,7 @@ from app.risk_admin import load_persisted_risk_settings
 from app.services import browser_runtimes as browser_runtimes_service
 from app.services import login_sessions as login_sessions_service
 from app.services import metadata as metadata_service
+from app.services import reporting
 from app.services import share_downloads as share_downloads_service
 from app.services import watch_records as watch_records_service
 
@@ -286,6 +287,7 @@ async def lifespan(app: FastAPI):
             )
 
         app_runtime._webhook_delivery_task = asyncio.create_task(run_webhook_delivery())
+        app_runtime._background_tasks.update(reporting.start_workers())
 
         summary_parts = [
             f"backend={app_runtime.cfg.engine.browser_backend}",

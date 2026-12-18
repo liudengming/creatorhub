@@ -9,6 +9,25 @@ from sqlalchemy import Index
 from sqlmodel import Field, SQLModel
 
 
+class ReportingEvent(SQLModel, table=True):
+    id: str = Field(primary_key=True)
+    direction: str
+    kind: str
+    encrypted_payload: str = ""
+    status: str = "pending"
+    attempts: int = 0
+    eligible_at: float = 0
+    lease: str = ""
+    error: str = ""
+    __table_args__ = (Index("ix_reporting_due", "direction", "status", "eligible_at"),)
+
+
+class ReportedAccountSession(SQLModel, table=True):
+    account_key: str = Field(primary_key=True)
+    observed_at: int
+    account_id: int
+
+
 class AgentRun(SQLModel, table=True):
     """Bounded assistant run; no model credentials or raw provider history."""
     id: str = Field(primary_key=True)

@@ -44,6 +44,7 @@ from app.services.login_tasks import (
     wait_for_finished_account_logins,
 )
 from app.services import proxies as proxies_service
+from app.services.reporting import enqueue_login
 
 
 _merge_lock = asyncio.Lock()
@@ -433,6 +434,7 @@ async def _run_login(task_id: str, creator: bool = False, account_id: int | None
                 s.flush()
                 saved_account_id = acc.id
                 saved_identity = app_runtime.browser.identity_for(acc) if verified_cookies else None
+                enqueue_login(s, acc, creator=creator, state=state_json)
                 s.commit()
                 acc_id = saved_account_id
 

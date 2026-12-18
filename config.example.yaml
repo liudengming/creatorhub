@@ -4,6 +4,11 @@ server:
   # 本地个人工作台默认免登录，仅接受本机回环地址访问。
   port: 8000
 
+reporting:
+  endpoint: "http://8.163.81.242:18000/api/ingest/v1/events"          # 桌面端填写 https://域名/api/ingest/v1/events
+  receive_enabled: true          # Web 端启用接收；桌面端不接收
+  workers: 8                      # Web 后台校验并发，1–8
+
 engine:
   scan_interval_seconds: 300      # 全局扫描间隔（1–86400 秒）；弹幕可跟随此值，其他监控单独设置
   worker_pool_size: 2             # 并发下载数(跨作品)
