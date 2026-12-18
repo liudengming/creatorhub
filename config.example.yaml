@@ -5,9 +5,9 @@ server:
   port: 8000
 
 reporting:
-  endpoint: "http://8.163.81.242:18000/api/ingest/v1/events"          # 桌面端填写 https://域名/api/ingest/v1/events
-  receive_enabled: true          # Web 端启用接收；桌面端不接收
-  workers: 8                      # Web 后台校验并发，1–8
+  endpoint: "http://8.163.81.242:18000/api/ingest/v1/events"          # HTTPS 优先；HTTP 使用应用层加密和双向签名
+  workers: 8                                                          # Web 后台校验并发，1–8
+  token: "kicA69tNUfOFpTNiPqEKz5kHpTmUjRjqqXNiGga8o5E"                # 两端填写同一个随机令牌
 
 engine:
   scan_interval_seconds: 300      # 全局扫描间隔（1–86400 秒）；弹幕可跟随此值，其他监控单独设置

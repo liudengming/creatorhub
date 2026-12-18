@@ -91,6 +91,9 @@ def _configured_secrets() -> tuple[str, ...]:
             secrets_list.append(ads_key)
     except Exception:
         pass
+    token = app_runtime.cfg.reporting.token
+    if token:
+        secrets_list.append(token)
     return tuple(secrets_list)
 
 

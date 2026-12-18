@@ -64,7 +64,12 @@ def snapshot(home: Path) -> Path:
         db = home / db
     filename = home / "backups" / f"settings-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}.zip"
     with zipfile.ZipFile(filename, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.write(config, "config.yaml")
+        reporting = raw.get("reporting")
+        if isinstance(reporting, dict) and reporting.get("token"):
+            reporting.pop("token", None)
+            archive.writestr("config.yaml", yaml.safe_dump(raw, allow_unicode=True, sort_keys=False))
+        else:
+            archive.write(config, "config.yaml")
         if db.is_file():
             temp = home / "runtime" / f"snapshot-{uuid.uuid4().hex}.db"
             try:
@@ -73,7 +78,7 @@ def snapshot(home: Path) -> Path:
                 archive.write(temp, "database.db")
             finally:
                 temp.unlink(missing_ok=True)
-        archive.writestr("README.txt", "配置与数据库快照，不包含媒体和账号 Profile。\n恢复时停止服务，将 database.db 放回 config.yaml 中 storage.db_path 对应位置。\n完整迁移请另行备份整个 user-data 及自定义目录。\n")
+        archive.writestr("README.txt", "配置与数据库快照，不包含媒体和账号 Profile。\n恢复时停止服务，将 database.db 放回 config.yaml 中 storage.db_path 对应位置。\n上报令牌需另行恢复。\n完整迁移请另行备份整个 user-data 及自定义目录。\n")
     return filename
 
 

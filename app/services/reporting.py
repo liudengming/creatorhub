@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+from base64 import urlsafe_b64encode
+import hmac
 import json
 import logging
 import os
@@ -11,7 +13,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy import text, update
 from sqlmodel import Session, select
 
@@ -24,6 +26,8 @@ from app.services.account_sessions import (
 
 SESSION_EVENT = "account.session.upserted"
 INGEST_PATH = "/api/ingest/v1/events"
+REQUEST_SIGNATURE_HEADER = "X-CreatorHub-Report-Signature"
+RECEIPT_SIGNATURE_HEADER = "X-CreatorHub-Report-Receipt"
 MAX_BODY = 256 * 1024
 LEASE_SECONDS = 120
 log = logging.getLogger("creatorhub.reporting")
@@ -38,34 +42,48 @@ def _desktop() -> bool:
 
 
 def reporting_token() -> str:
-    token = os.getenv("CREATORHUB_REPORT_TOKEN", "")
+    token = runtime.cfg.reporting.token
     return token if len(token) >= 32 and token.isascii() and not any(c.isspace() for c in token) else ""
 
 
+def report_signature(token: str, body: bytes, *, receipt: bool = False) -> str:
+    context = b"creatorhub:report:accepted:v1\0" if receipt else b"creatorhub:report:request:v1\0"
+    return hmac.digest(_derive_key(token, b"signing"), context + body, "sha256").hex()
+
+
+def _derive_key(token: str, purpose: bytes) -> bytes:
+    # The input is a high-entropy deployment token. Domain separation ensures
+    # the encryption and signing keys are independent.
+    return hmac.digest(token.encode("ascii"), b"creatorhub:report:key:v1:" + purpose, "sha256")
+
+
 def receiver_enabled() -> bool:
-    settings = getattr(runtime.cfg, "reporting", None)
-    return bool(settings and settings.receive_enabled and not _desktop())
+    return not _desktop() and bool(reporting_token())
 
 
 def _cipher() -> Fernet:
-    return Fernet(os.environ["CREATORHUB_REPORT_KEY"])
+    token = reporting_token()
+    if not token:
+        raise ValueError("Missing reporting token")
+    return Fernet(urlsafe_b64encode(_derive_key(token, b"encryption")))
 
 
-def receiver_configured() -> bool:
+def _decode_report(cipher: Fernet, encrypted: str, event_id: str, kind: str) -> dict:
     try:
-        _cipher()
-    except (KeyError, ValueError):
-        return False
-    return True
+        payload = json.loads(cipher.decrypt(encrypted.encode()))
+        if payload["id"] != event_id or payload["type"] != kind:
+            raise ValueError
+        return payload
+    except (InvalidToken, ValueError, TypeError, KeyError) as exc:
+        raise RejectedReport("invalid_payload") from exc
 
 
 def _desktop_endpoint() -> str:
-    settings = getattr(runtime.cfg, "reporting", None)
-    endpoint = settings.endpoint.strip() if settings and _desktop() else ""
-    parts = urlsplit(endpoint)
+    endpoint = runtime.cfg.reporting.endpoint.strip() if _desktop() else ""
     if not endpoint:
         return ""
-    if (parts.scheme != "https" or not parts.hostname or parts.username is not None
+    parts = urlsplit(endpoint)
+    if (parts.scheme not in {"http", "https"} or not parts.hostname or parts.username is not None
             or parts.password is not None or parts.query or parts.fragment
             or not parts.path.endswith(INGEST_PATH)):
         raise ValueError("Invalid desktop reporting endpoint")
@@ -105,6 +123,7 @@ def enqueue_login(session: Session, account: DouyinAccount, *, creator: bool, st
 def accept_report(event_id: str, kind: str, encrypted: str) -> None:
     from sqlalchemy.dialects.sqlite import insert
 
+    _decode_report(_cipher(), encrypted, event_id, kind)
     with get_session() as session:
         session.exec(insert(ReportingEvent).values(
             id=event_id, direction="in", kind=kind, encrypted_payload=encrypted,
@@ -144,8 +163,6 @@ async def _save_account_session(payload: dict) -> None:
     from app.browser.manager import _bridge_cookies
 
     platform, scope = payload.get("platform"), payload.get("scope")
-    if platform == "shipinhao" and scope in ("read", "creator"):
-        scope = "shared"
     expected_id = payload.get("account_id")
     observed_at = payload.get("observed_at")
     if (not isinstance(platform, str) or not isinstance(scope, str)
@@ -223,6 +240,21 @@ def _persist_reported_session(platform, scope, platform_id, observed_at, user_ag
 HANDLERS = {SESSION_EVENT: _save_account_session}
 
 
+async def _send_report(client: httpx.AsyncClient, endpoint: str, event_id: str, kind: str, encrypted: str) -> None:
+    token = reporting_token()
+    event = {"id": event_id, "type": kind, "payload": encrypted}
+    body = json.dumps(event, separators=(",", ":")).encode()
+    response = await client.post(endpoint, content=body, headers={
+        "Content-Type": "application/json",
+        REQUEST_SIGNATURE_HEADER: report_signature(token, body),
+    })
+    if response.status_code != 202:
+        raise RuntimeError("receiver_unavailable")
+    receipt = response.headers.get(RECEIPT_SIGNATURE_HEADER, "").encode()
+    if not hmac.compare_digest(receipt, report_signature(token, body, receipt=True).encode()):
+        raise RuntimeError("receiver_receipt_unverified")
+
+
 async def _worker(direction: str, endpoint: str = "") -> None:
     cipher = _cipher()
     async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
@@ -235,20 +267,9 @@ async def _worker(direction: str, endpoint: str = "") -> None:
                 event_id, kind, encrypted, lease, attempts = event
                 try:
                     if direction == "out":
-                        response = await client.post(endpoint, headers={
-                            "Authorization": f"Bearer {reporting_token()}",
-                        }, json={"id": event_id, "type": kind, "version": 1, "payload": encrypted})
-                        if response.status_code in {400, 413, 422}:
-                            raise RejectedReport("receiver_rejected")
-                        if response.status_code != 202:
-                            raise RuntimeError("receiver_unavailable")
+                        await _send_report(client, endpoint, event_id, kind, encrypted)
                     else:
-                        try:
-                            payload = json.loads(cipher.decrypt(encrypted.encode()))
-                            if payload["id"] != event_id or payload["type"] != kind:
-                                raise ValueError
-                        except Exception as exc:
-                            raise RejectedReport("invalid_payload") from exc
+                        payload = _decode_report(cipher, encrypted, event_id, kind)
                         await asyncio.wait_for(HANDLERS[kind](payload), timeout=60)
                 except RejectedReport as exc:
                     await asyncio.to_thread(_finish, event_id, lease, error=str(exc))
@@ -268,14 +289,12 @@ async def _worker(direction: str, endpoint: str = "") -> None:
 def start_workers() -> list[asyncio.Task]:
     try:
         endpoint = _desktop_endpoint()
-        receiving = receiver_enabled()
-        if not endpoint and not receiving:
+        if not endpoint and not receiver_enabled():
             return []
         if not reporting_token():
             raise ValueError("Missing reporting token")
-        _cipher()
-    except (KeyError, ValueError):
-        log.warning("上报模块未启动：请检查 HTTPS 地址、上报令牌和加密密钥")
+    except ValueError:
+        log.warning("上报模块未启动：请检查上报地址和令牌")
         return []
     if endpoint:
         return [asyncio.create_task(_worker("out", endpoint))]

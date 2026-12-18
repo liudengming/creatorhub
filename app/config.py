@@ -254,8 +254,8 @@ class RiskControlConfig:
 @dataclass
 class ReportingConfig:
     endpoint: str = ""
-    receive_enabled: bool = False
     workers: int = 2
+    token: str = field(default="", repr=False)
 
 
 @dataclass
@@ -276,13 +276,14 @@ def load_config(path: str | None = None) -> Config:
     p = Path(path)
     if p.exists():
         raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
-        reporting = raw.get("reporting", {}) or {}
-        cfg.reporting = ReportingConfig(**{
-            key: reporting[key] for key in ReportingConfig.__dataclass_fields__ if key in reporting
-        })
+        try:
+            cfg.reporting = ReportingConfig(**raw.get("reporting", {}))
+        except TypeError as exc:
+            raise ValueError("reporting 只支持 endpoint、workers 和 token") from exc
         if (type(cfg.reporting.workers) is not int or not 1 <= cfg.reporting.workers <= 8
-                or type(cfg.reporting.receive_enabled) is not bool
-                or not isinstance(cfg.reporting.endpoint, str)):
+                or not all(isinstance(value, str) for value in (
+                    cfg.reporting.endpoint, cfg.reporting.token,
+                ))):
             raise ValueError("reporting 配置无效")
         s = raw.get("server", {})
         cfg.server = ServerConfig(**{k: s[k] for k in ("host", "port") if k in s})
