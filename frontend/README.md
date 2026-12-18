@@ -21,6 +21,10 @@ npm run build:ui
 - `app/web/appearance.css`、`workbench.css`：共享样式。
 - `app/web/index.html`、`app/web/app.js`、`app/web/agent.css`、`app/web/workbench.js`：随项目提供的构建产物（支持无 Node 环境直接运行），**请勿直接手工编辑产物文件**，修改 `frontend/` 下对应源码后运行 `npm run build:ui` 重新生成。
 
+### 配置工作台路由
+
+编辑 `app/web/routes.json` 后刷新工作台。例如将 `"settings": {"enabled": false}` 写入配置，可以关闭设置页面及其侧栏和搜索入口。路由 ID 对应原有的 `data-tab`，未列出的路由默认启用。现有平台可见性规则仍适用。配置文件缺失或无效时沿用默认路由。Web 和桌面内嵌工作台共用该配置，后端 API 权限独立控制。
+
 业务表单移动而不复制，保留字段 ID、事件与提交逻辑。失败保留输入，恢复连接不自动重放写操作。修改弹窗时需保持键盘焦点、内部滚动及减少动态效果的兼容。
 
 标签页通过卡片的 `data-section` 与 `groupSpecs` 中的值绑定，不依赖卡片排列顺序。新增标签页时同步维护这两处，并声明适用的平台。

@@ -2208,6 +2208,7 @@ switchTab((() => {
           if (LEGACY_HUB_TABS.includes(t)) { HUB_TAB = t; return "hub"; }
           return VALID_TABS.includes(t) ? t : "overview";
         })();
+    if (!isWorkbenchRouteEnabled(candidate)) return candidate;
     if (GLOBAL_MODE && SINGLE_PF_ONLY_TABS.includes(candidate)) return "overview";
     if (candidate === "link-convert" && !["xhs", "rednote"].includes(PLATFORM)) return "overview";
     return candidate;

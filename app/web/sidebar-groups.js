@@ -60,6 +60,7 @@
       section = createGroup(node.textContent.trim(), node);
       node.hidden = true;
     } else if (node.matches("button.navitem[data-tab]")) {
+      if (!isWorkbenchRouteEnabled(node.dataset.tab)) node.classList.add("sidebar-route-disabled");
       section ??= createGroup("工作台", node);
       section.items.append(node);
     } else {
@@ -72,7 +73,7 @@
     const active = nav.querySelector(".navitem.active");
     for (const { group, button, items, open } of groups) {
       const containsActive = items.contains(active);
-      group.hidden = ![...items.children].some(item => !item.hidden && !item.classList.contains("hidden"));
+      group.hidden = !items.querySelector(".navitem:not([hidden], .hidden, .sidebar-route-disabled)");
       button.classList.toggle("has-active-page", containsActive);
       if (containsActive && active !== previousActive) open(true);
     }

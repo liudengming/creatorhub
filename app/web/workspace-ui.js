@@ -63,7 +63,8 @@
   function renderResults() {
     const query = search.value.trim().toLocaleLowerCase();
     results.replaceChildren();
-    [...sidebar.querySelectorAll("[data-tab]")].filter(nav => !nav.classList.contains("hidden")).forEach(nav => {
+    [...sidebar.querySelectorAll("[data-tab]")].filter(nav =>
+      isWorkbenchRouteEnabled(nav.dataset.tab) && !nav.classList.contains("hidden")).forEach(nav => {
       const name = nav.dataset.tab;
       const meta = PAGE_META[name];
       const label = nav.querySelector(".nav-label").textContent;

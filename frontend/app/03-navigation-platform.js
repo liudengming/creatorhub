@@ -254,8 +254,29 @@ const PAGE_META = {
   },
 };
 const SINGLE_PF_ONLY_TABS = ["monitors", "collections", "comments", "danmaku", "tiktok-tools", "youtube-tools", "autocomment", "link-convert"];
+const DISABLED_WORKBENCH_ROUTES = new Set(JSON.parse(document.body.dataset.disabledRoutes || "[]"));
+function isWorkbenchRouteEnabled(name) {
+  return Object.hasOwn(PAGE_META, name) && !DISABLED_WORKBENCH_ROUTES.has(name);
+}
+
+function fallbackWorkbenchRoute() {
+  const enabled = Object.keys(PAGE_META).filter(isWorkbenchRouteEnabled);
+  const wideRoute = enabled.find(tab => !SINGLE_PF_ONLY_TABS.includes(tab));
+  if (wideRoute) return wideRoute;
+  const limitedPlatforms = {
+    danmaku: ["douyin", "bilibili"],
+    "tiktok-tools": ["tiktok"],
+    "youtube-tools": ["youtube"],
+    "link-convert": ["xhs", "rednote"],
+  };
+  return enabled.find(tab => {
+    if (tab === "autocomment") return !["shipinhao", "tiktok", "rednote"].includes(PLATFORM);
+    return limitedPlatforms[tab]?.includes(PLATFORM) ?? true;
+  }) || "";
+}
+
 function updatePageContext(name = CURRENT_TAB) {
-  const meta = PAGE_META[name] || PAGE_META.overview;
+  const meta = PAGE_META[name] || { title: "暂无可用页面", desc: "请启用工作台路由后刷新页面。" };
   const showGlobalLabel = GLOBAL_MODE && !SINGLE_PF_ONLY_TABS.includes(name);
   const pfName = PF_NAME[PLATFORM] || "当前平台";
   let effectiveTitle = meta.title;
@@ -1056,8 +1077,12 @@ function applyMonitorForm(resetFeedback = true) {
 
 // ─── 标签页切换 ───
 function switchTab(name, pushHistory = false) {
-  if (!PAGE_META[name]) name = "overview";
-  if (name === "link-convert" && !["xhs", "rednote"].includes(PLATFORM)) name = "overview";
+  const unavailableLinkConverter = name === "link-convert" && !["xhs", "rednote"].includes(PLATFORM);
+  if (!isWorkbenchRouteEnabled(name) || unavailableLinkConverter) {
+    if (DISABLED_WORKBENCH_ROUTES.has(name)) toast("该功能已关闭");
+    name = fallbackWorkbenchRoute();
+    pushHistory = false;
+  }
   // 若从全平台入口主动跳转到某个单平台功能（如去添加作品监控），自动退出全平台模式聚焦当前底层平台
   if (GLOBAL_MODE && SINGLE_PF_ONLY_TABS.includes(name)) {
     GLOBAL_MODE = false;
@@ -1092,7 +1117,9 @@ function switchTab(name, pushHistory = false) {
   try { localStorage.setItem("dym-tab", name); } catch (e) {}
   try {
     if (pushHistory && changed) history.pushState(null, "", "#" + name);
-    else if (location.hash !== "#" + name) history.replaceState(null, "", "#" + name);
+    else if (name ? location.hash !== "#" + name : location.hash) {
+      history.replaceState(null, "", name ? "#" + name : location.pathname + location.search);
+    }
   } catch (e) {}
   updatePageContext(name);
   requestAnimationFrame(() => window.dispatchEvent(new Event("creatorhub:layout")));

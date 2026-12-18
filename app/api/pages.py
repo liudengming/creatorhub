@@ -1,7 +1,10 @@
 """前端单页工作台 HTML 入口与服务健康检查接口。"""
 from __future__ import annotations
 
+import json
+import logging
 import os
+from html import escape
 
 from fastapi import APIRouter
 from fastapi.responses import HTMLResponse
@@ -9,18 +12,34 @@ from fastapi.responses import HTMLResponse
 from app import runtime as app_runtime
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+
+
+def _disabled_routes() -> str:
+    try:
+        config = json.loads((app_runtime.WEB_DIR / "routes.json").read_text(encoding="utf-8"))
+        if not isinstance(config, dict) or any(
+            not isinstance(rule, dict) or not isinstance(rule.get("enabled"), bool)
+            for rule in config.values()
+        ):
+            raise ValueError("each route must have a boolean enabled field")
+    except (OSError, ValueError) as exc:
+        logger.warning("Unable to load workbench routes configuration: %s", exc)
+        return ""
+    return escape(json.dumps([tab for tab, rule in config.items() if not rule["enabled"]]), quote=True)
 
 
 # ─────────── 前端 ───────────
 @router.get("/", response_class=HTMLResponse)
 async def index():
     html = (app_runtime.WEB_DIR / "index.html").read_text(encoding="utf-8")
+    html = html.replace('<body>', f'<body data-disabled-routes="{_disabled_routes()}">', 1)
     if os.environ.get("CREATORHUB_DESKTOP") == "1":
         html = html.replace('data-guide-base="https://3441293738.github.io/creatorhub/guide/"',
                             'data-guide-base="/guide/"')
     # Version all local UI assets, including pre-paint appearance boot and CSS.
     try:
-        for asset in ("app.js", "submissions.js", "appearance.js", "appearance.css", "workspace-ui.js", "workbench.js", "workbench.css", "agent.css"):
+        for asset in ("app.js", "submissions.js", "appearance.js", "appearance.css", "workspace-ui.js", "workbench.js", "workbench.css", "agent.css", "sidebar-groups.js", "sidebar-groups.css"):
             ver = int((app_runtime.WEB_DIR / asset).stat().st_mtime)
             html = html.replace(f"/static/{asset}", f"/static/{asset}?v={ver}")
     except Exception:
