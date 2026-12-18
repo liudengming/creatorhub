@@ -17,6 +17,7 @@ import { MatrixBatchPublisher } from "./matrix/matrix-publish";
 import { LinkConverterStudio } from "./matrix/link-converter";
 import { PF_MAP } from "./matrix/constants";
 
+const SHOW_ANNOUNCEMENTS = false;
 const $ = id => document.getElementById(id);
 const bridge = window.CreatorHubBridge;
 const events = new EventTarget();
@@ -390,6 +391,7 @@ window.CreatorHubWorkbench = {
   previewUpdated() { emit("preview"); },
   showSection(key, value) { flushSync(() => tabSetters.get(key)?.(value)); },
   openComposer(key) { emit("composer", key); },
+  announcementsVisible: SHOW_ANNOUNCEMENTS,
   openAnnouncements() { window.dispatchEvent(new Event("creatorhub:open-announcements")); },
   collectionDetail(open) {
     const list = $("collection-job-table").closest(".card");
@@ -494,7 +496,7 @@ function App() {
   return <>
     {groups.map(group => createPortal(<SectionTabs group={group} platform={ctx.platform} globalMode={ctx.globalMode} />, group.target, group.key))}
     {createPortal(<div className="wb-page-actions">
-      <AnnouncementCenter />
+      {SHOW_ANNOUNCEMENTS && <AnnouncementCenter />}
       <span className="wb-refresh-control">
         <button type="button" className="ghost wb-icon-button" aria-label="刷新当前页面" title="刷新当前页面" aria-busy={retrying} data-feedback={refreshFeedback === "已刷新" ? "success" : undefined} onClick={retry} disabled={retrying || !online}><Icon name={refreshFeedback === "已刷新" ? "check" : "refresh"} /></button>
         <span className="wb-refresh-feedback" role="status">{retrying ? "正在刷新…" : refreshFeedback}</span>
