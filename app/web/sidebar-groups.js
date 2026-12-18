@@ -61,6 +61,9 @@
       node.hidden = true;
     } else if (node.matches("button.navitem[data-tab]")) {
       if (!isWorkbenchRouteEnabled(node.dataset.tab)) node.classList.add("sidebar-route-disabled");
+      const label = WORKBENCH_ROUTES[node.dataset.tab]?.label;
+      const labelNode = node.querySelector(".nav-label");
+      if (label && labelNode) labelNode.textContent = label;
       section ??= createGroup("工作台", node);
       section.items.append(node);
     } else {

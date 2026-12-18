@@ -1,24 +1,90 @@
 {
-  "overview": {"enabled": true},
-  "agent": {"enabled": false},
-  "media-hub": {"enabled": true},
-  "remix-studio": {"enabled": false},
-  "accounts": {"enabled": true},
-  "feed-collections": {"enabled": true},
-  "monitors": {"enabled": true},
-  "collections": {"enabled": true},
-  "comments": {"enabled": true},
-  "danmaku": {"enabled": true},
-  "hub": {"enabled": true},
-  "growth-monitor": {"enabled": true},
-  "tiktok-tools": {"enabled": true},
-  "youtube-tools": {"enabled": true},
-  "publish": {"enabled": true},
-  "autocomment": {"enabled": true},
-  "queue": {"enabled": true},
-  "share-download": {"enabled": true},
-  "link-convert": {"enabled": true},
-  "risk-control": {"enabled": true},
-  "notifications": {"enabled": true},
-  "settings": {"enabled": true}
+  "overview": {
+    "label": "指挥概览",
+    "enabled": true
+  },
+  "agent": {
+    "label": "AI 助手",
+    "enabled": true,
+    "desktop": { "enabled": false }
+  },
+  "media-hub": {
+    "label": "汇总预览库",
+    "enabled": true
+  },
+  "remix-studio": {
+    "label": "视频二创",
+    "enabled": true,
+    "desktop": { "enabled": false }
+  },
+  "accounts": {
+    "label": "账号矩阵",
+    "enabled": true
+  },
+  "feed-collections": {
+    "label": "首页推荐流",
+    "enabled": true
+  },
+  "monitors": {
+    "label": "主页作品监控",
+    "enabled": true
+  },
+  "collections": {
+    "label": "关键词采集",
+    "enabled": true
+  },
+  "comments": {
+    "label": "评论监控",
+    "enabled": true
+  },
+  "danmaku": {
+    "label": "弹幕监控",
+    "enabled": true
+  },
+  "hub": {
+    "enabled": true
+  },
+  "growth-monitor": {
+    "label": "增长监控",
+    "enabled": true
+  },
+  "tiktok-tools": {
+    "label": "用户互动",
+    "enabled": true
+  },
+  "youtube-tools": {
+    "label": "互动与养号",
+    "enabled": true
+  },
+  "publish": {
+    "enabled": true
+  },
+  "autocomment": {
+    "label": "自动评论",
+    "enabled": true
+  },
+  "queue": {
+    "label": "任务队列",
+    "enabled": true
+  },
+  "share-download": {
+    "label": "链接下载",
+    "enabled": true
+  },
+  "link-convert": {
+    "label": "链接转化",
+    "enabled": true
+  },
+  "risk-control": {
+    "label": "风控中心",
+    "enabled": true
+  },
+  "notifications": {
+    "label": "通知渠道",
+    "enabled": true
+  },
+  "settings": {
+    "label": "系统设置",
+    "enabled": true
+  }
 }

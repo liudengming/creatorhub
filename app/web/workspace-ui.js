@@ -73,7 +73,7 @@
       button.className = "command-result"; button.type = "button";
       const icon = nav.querySelector("svg").cloneNode(true); icon.setAttribute("aria-hidden", "true");
       const copy = document.createElement("span"), title = document.createElement("b"), detail = document.createElement("small");
-      title.textContent = meta.title; detail.textContent = meta.desc;
+      title.textContent = label; detail.textContent = meta.desc;
       copy.append(title, detail); button.append(icon, copy);
       button.addEventListener("click", () => { commandNavigated = true; dialog.close(); switchTab(name, true); byId("page-title").focus({ preventScroll: true }); });
       results.append(button);

@@ -25,6 +25,26 @@ npm run build:ui
 
 编辑 `app/web/routes.json` 后刷新工作台。例如将 `"settings": {"enabled": false}` 写入配置，可以关闭设置页面及其侧栏和搜索入口。路由 ID 对应原有的 `data-tab`，未列出的路由默认启用。现有平台可见性规则仍适用。配置文件缺失或无效时沿用默认路由。Web 和桌面内嵌工作台共用该配置，后端 API 权限独立控制。
 
+可选的 `label` 同时覆盖侧栏和搜索结果的显示名称。例如 `"accounts": {"label": "账号管理", "enabled": true}`。省略 `label` 时沿用现有名称，包括发布和私信入口随平台模式变化的名称。
+
+使用可选的 `web` 和 `desktop` 分别覆盖两端的 `enabled` 或 `label`。每个字段独立继承路由的默认值。例如下面的配置只在 Web 端开放通知渠道，并让桌面端使用不同的账号菜单名称。
+
+```json
+{
+  "accounts": {
+    "label": "账号矩阵",
+    "enabled": true,
+    "desktop": { "label": "本机账号" }
+  },
+  "notifications": {
+    "label": "通知渠道",
+    "enabled": true,
+    "web": { "enabled": true },
+    "desktop": { "enabled": false }
+  }
+}
+```
+
 业务表单移动而不复制，保留字段 ID、事件与提交逻辑。失败保留输入，恢复连接不自动重放写操作。修改弹窗时需保持键盘焦点、内部滚动及减少动态效果的兼容。
 
 标签页通过卡片的 `data-section` 与 `groupSpecs` 中的值绑定，不依赖卡片排列顺序。新增标签页时同步维护这两处，并声明适用的平台。

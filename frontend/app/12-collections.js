@@ -108,7 +108,7 @@ function applyCollectionForm() {
   }
   if ($("collection-create-sub")) $("collection-create-sub").textContent = channels
     ? "请先登录本机微信" : "按关键词查找作品，可选评论和下载";
-  if ($("nav-collections-label")) $("nav-collections-label").textContent = "关键词采集";
+  updateWorkbenchMenuLabel("collections", "关键词采集");
   updateTaskSummary();
 }
 function collectionStatus(status) {

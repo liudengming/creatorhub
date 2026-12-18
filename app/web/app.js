@@ -2176,9 +2176,14 @@ const PAGE_META = {
   },
 };
 const SINGLE_PF_ONLY_TABS = ["monitors", "collections", "comments", "danmaku", "tiktok-tools", "youtube-tools", "autocomment", "link-convert"];
-const DISABLED_WORKBENCH_ROUTES = new Set(JSON.parse(document.body.dataset.disabledRoutes || "[]"));
+const WORKBENCH_ROUTES = JSON.parse(document.body.dataset.workbenchRoutes || "{}");
 function isWorkbenchRouteEnabled(name) {
-  return Object.hasOwn(PAGE_META, name) && !DISABLED_WORKBENCH_ROUTES.has(name);
+  return Object.hasOwn(PAGE_META, name) && WORKBENCH_ROUTES[name]?.enabled !== false;
+}
+
+function updateWorkbenchMenuLabel(tab, label) {
+  const navLabel = document.querySelector(`.navitem[data-tab="${tab}"] .nav-label`);
+  if (navLabel) navLabel.textContent = WORKBENCH_ROUTES[tab]?.label || label;
 }
 
 function fallbackWorkbenchRoute() {
@@ -2366,8 +2371,8 @@ function applyPlatformUI() {
   } else {
     document.querySelectorAll("#nav-sep-collect").forEach(e => e.classList.remove("hidden"));
   }
-  if ($("nav-publish-label")) $("nav-publish-label").textContent = GLOBAL_MODE ? "矩阵群发" : "内容发布";
-  if ($("nav-hub-label")) $("nav-hub-label").textContent = GLOBAL_MODE ? "矩阵数据与私信" : "数据与私信";
+  updateWorkbenchMenuLabel("publish", GLOBAL_MODE ? "矩阵群发" : "内容发布");
+  updateWorkbenchMenuLabel("hub", GLOBAL_MODE ? "矩阵数据与私信" : "数据与私信");
   document.querySelectorAll(".meta-scope").forEach(e => {
     e.textContent = (PF_NAME[PLATFORM] || "当前平台") + "内独立";
   });
@@ -3001,7 +3006,7 @@ function applyMonitorForm(resetFeedback = true) {
 function switchTab(name, pushHistory = false) {
   const unavailableLinkConverter = name === "link-convert" && !["xhs", "rednote"].includes(PLATFORM);
   if (!isWorkbenchRouteEnabled(name) || unavailableLinkConverter) {
-    if (DISABLED_WORKBENCH_ROUTES.has(name)) toast("该功能已关闭");
+    if (WORKBENCH_ROUTES[name]?.enabled === false) toast("该功能已关闭");
     name = fallbackWorkbenchRoute();
     pushHistory = false;
   }
@@ -15753,7 +15758,7 @@ function applyCollectionForm() {
   }
   if ($("collection-create-sub")) $("collection-create-sub").textContent = channels
     ? "请先登录本机微信" : "按关键词查找作品，可选评论和下载";
-  if ($("nav-collections-label")) $("nav-collections-label").textContent = "关键词采集";
+  updateWorkbenchMenuLabel("collections", "关键词采集");
   updateTaskSummary();
 }
 function collectionStatus(status) {

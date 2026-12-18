@@ -15,7 +15,7 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
-def _disabled_routes() -> str:
+def _workbench_routes(client: str) -> str:
     try:
         config = json.loads((app_runtime.WEB_DIR / "routes.json").read_text(encoding="utf-8"))
         if not isinstance(config, dict) or any(
@@ -25,16 +25,33 @@ def _disabled_routes() -> str:
             raise ValueError("each route must have a boolean enabled field")
     except (OSError, ValueError) as exc:
         logger.warning("Unable to load workbench routes configuration: %s", exc)
-        return ""
-    return escape(json.dumps([tab for tab, rule in config.items() if not rule["enabled"]]), quote=True)
+        return "{}"
+    routes = {}
+    for tab, rule in config.items():
+        route = {"enabled": rule["enabled"]}
+        label = rule.get("label")
+        override = rule.get(client)
+        if isinstance(override, dict):
+            enabled = override.get("enabled")
+            if isinstance(enabled, bool):
+                route["enabled"] = enabled
+            override_label = override.get("label")
+            if isinstance(override_label, str) and override_label.strip():
+                label = override_label
+        if isinstance(label, str) and label.strip():
+            route["label"] = label.strip()
+        routes[tab] = route
+    return escape(json.dumps(routes), quote=True)
 
 
 # ─────────── 前端 ───────────
 @router.get("/", response_class=HTMLResponse)
 async def index(request: Request):
     html = (app_runtime.WEB_DIR / "index.html").read_text(encoding="utf-8")
-    html = html.replace('<body>', f'<body data-disabled-routes="{_disabled_routes()}">', 1)
-    if os.environ.get("CREATORHUB_DESKTOP") == "1":
+    desktop = os.environ.get("CREATORHUB_DESKTOP") == "1"
+    routes = _workbench_routes("desktop" if desktop else "web")
+    html = html.replace('<body>', f'<body data-workbench-routes="{routes}">', 1)
+    if desktop:
         if getattr(request.app.state, "desktop_guide", False):
             html = html.replace('data-guide-base="https://3441293738.github.io/creatorhub/guide/"',
                                 'data-guide-base="/guide/"')
