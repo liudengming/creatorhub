@@ -518,7 +518,7 @@ function App() {
     {feedCollectionsTarget && createPortal(<FeedCollectionsCenter ctx={ctx} />, feedCollectionsTarget)}
     {matrixPublishTarget && createPortal(<MatrixBatchPublisher ctx={ctx} />, matrixPublishTarget)}
     {linkConvertTarget && createPortal(<LinkConverterStudio ctx={ctx} />, linkConvertTarget)}
-    {createPortal(<AgentAssistant page={ctx} pageTarget={agentPageTarget} />, $("agent-root"))}
+    {window.isWorkbenchRouteEnabled("agent") && createPortal(<AgentAssistant page={ctx} pageTarget={agentPageTarget} />, $("agent-root"))}
     {createPortal(<PublishPreview revision={previewVersion} contextVersion={`${ctx.platform}/${accountsVersion}`} />, previewTarget)}
     {rows.map(row => { const slot = row.querySelector("[data-account-menu]");
       return slot && createPortal(<ActionMenu label={`${row.querySelector('[data-account-detail]')?.textContent.trim()}的更多操作`}
