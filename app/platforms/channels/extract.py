@@ -176,6 +176,12 @@ def _media_list(obj: dict) -> list[dict]:
     return [m for m in ml if isinstance(m, dict)] if isinstance(ml, list) else []
 
 
+def channels_first_media(item: dict) -> dict:
+    obj = item.get("object")
+    media = _media_list(obj if isinstance(obj, dict) else item)
+    return media[0] if media else {}
+
+
 def parse_channels_feed(item: dict, quality: str = "highest") -> Optional[Aweme]:
     """解析视频号助手 / 原生 Finder / 公开预览的一条作品。"""
     if not isinstance(item, dict):

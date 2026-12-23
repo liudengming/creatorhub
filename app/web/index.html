@@ -15900,18 +15900,28 @@
   <div class="card" data-section="history">
     <div class="card-head">
       <span class="card-ic"><svg><use href="#i-clock"/></svg></span>
-      <h2>推送记录 <span class="sub">近期通知投递日志与耗时（密钥已脱敏），失败可一键重发</span></h2>
+      <h2>推送记录 <span class="sub">普通通知与 Webhook 订阅的近期投递结果</span></h2>
       <div class="right" style="display:flex;gap:8px;align-items:center">
         <button type="button" class="ghost sm" onclick="refreshNotificationHistory()"><svg><use href="#i-refresh"/></svg>刷新</button>
-        <button type="button" class="ghost sm danger" onclick="clearNotificationHistory()"><svg><use href="#i-trash"/></svg>清空记录</button>
+        <button type="button" class="ghost sm danger" id="n-hist-clear" onclick="clearNotificationHistory()"><svg><use href="#i-trash"/></svg>清空记录</button>
       </div>
     </div>
     <div class="wb-list-tools n-history-tools">
+      <select id="n-hist-source" aria-label="推送来源" onchange="onNotificationHistoryFilterChange()">
+        <option value="notifications">普通通知</option>
+        <option value="webhooks">Webhook 投递明细</option>
+      </select>
+      <div id="n-hist-sub-filter" hidden>
+      <select id="n-hist-sub" aria-label="按 Webhook 订阅筛选" onchange="onNotificationHistoryFilterChange()">
+        <option value="">全部订阅</option>
+      </select>
+      </div>
       <select id="n-hist-status" aria-label="按结果筛选推送记录" onchange="onNotificationHistoryFilterChange()">
         <option value="">全部结果</option>
         <option value="ok">推送成功</option>
         <option value="failed">推送失败</option>
       </select>
+      <div id="n-hist-event-filter">
       <select id="n-hist-event" aria-label="按事件筛选推送记录" onchange="onNotificationHistoryFilterChange()">
         <option value="">全部事件</option>
         <option value="new_work">主页新作品</option>
@@ -15923,6 +15933,7 @@
         <option value="work_health">作品异常 / 0播告警</option>
         <option value="test">测试通知</option>
       </select>
+      </div>
       <span class="filter-count" id="n-hist-count" role="status" aria-live="polite"></span>
     </div>
     <div class="table-wrap"><table id="n-history-table" aria-label="通知推送历史记录"><thead><tr><th>时间</th><th>渠道</th><th>事件</th><th>通知内容</th><th>结果与耗时</th><th style="text-align:right">操作</th></tr></thead><tbody></tbody></table></div>
@@ -15976,7 +15987,7 @@
     </div>
     <div class="section-divider"></div>
     <div class="data-section-head wh-events-head">
-      <div><b>最近投递事件</b><span>可按状态与事件筛选、查看完整 JSON 载荷或单条重投</span></div>
+      <div><b>最近投递事件</b><span>查看各订阅投递明细、完整 JSON 载荷或重投事件</span></div>
       <div class="wh-events-head-actions">
         <button type="button" class="ghost sm" onclick="refreshWebhooks()"><svg><use href="#i-refresh"/></svg>刷新</button>
         <button type="button" class="ghost sm danger" onclick="clearWebhookEvents()"><svg><use href="#i-trash"/></svg>清空历史</button>

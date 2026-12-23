@@ -13,6 +13,7 @@ from sqlmodel import select
 
 from app import runtime as app_runtime
 from app.services.account_works import AccountWorkWriter
+from app.work_snapshots import channels_object_id, read_work_snapshot
 from app.browser import fetch_account_works
 from app.services.douyin_account_works import (
     ANALYTICS_WARNING_PREFIX, CREATOR_WORKS_SOURCE, MANUAL_WORKS_READ, DouyinWorksRoute, read_douyin_account_works,
@@ -37,6 +38,12 @@ router = APIRouter()
 
 
 # ─────────── 本账号管理:作品 ───────────
+def _platform_work_id(w: AccountWork) -> str:
+    if w.platform == "shipinhao":
+        return channels_object_id(read_work_snapshot(w.raw_json), w.item_id)
+    return w.item_id
+
+
 def _work_dict(w: AccountWork) -> dict:
     return {
         "id": w.id, "platform": w.platform, "account_id": w.account_id,
@@ -584,7 +591,7 @@ async def list_work_comments(work_id: int, limit: int = 300,
         w = s.get(AccountWork, work_id)
         if not w:
             raise HTTPException(404, "作品不存在")
-        item_id = w.item_id
+        item_id = _platform_work_id(w)
         stmt = select(CommentRecord).where(
             CommentRecord.watch_id == 0,
             CommentRecord.aweme_id == item_id,
@@ -638,7 +645,7 @@ async def sync_work_comments(work_id: int, async_mode: bool = False):
         w = s.get(AccountWork, work_id)
         if not w:
             raise HTTPException(404, "作品不存在")
-        platform, item_id = w.platform, w.item_id
+        platform, item_id = w.platform, _platform_work_id(w)
         account_id, xsec_token = w.account_id, w.xsec_token
         work_title = str((w.desc or "").strip() or w.item_id or f"作品 #{work_id}")[:36]
 
@@ -789,7 +796,7 @@ async def list_work_danmaku(work_id: int, limit: int = 300):
             raise HTTPException(404, "作品不存在")
         rows = s.exec(select(DanmakuRecord).where(
             DanmakuRecord.watch_id == 0,
-            DanmakuRecord.aweme_id == w.item_id)
+            DanmakuRecord.aweme_id == _platform_work_id(w))
             .order_by(DanmakuRecord.id.desc()).limit(limit)).all()
         return [watch_records_service._danmaku_dict(row) for row in rows]
 
@@ -802,7 +809,7 @@ async def sync_work_danmaku(work_id: int, async_mode: bool = False):
         w = s.get(AccountWork, work_id)
         if not w:
             raise HTTPException(404, "作品不存在")
-        platform, item_id, account_id = w.platform, w.item_id, w.account_id
+        platform, item_id, account_id = w.platform, _platform_work_id(w), w.account_id
         work_title = str((w.desc or "").strip() or w.item_id or f"作品 #{work_id}")[:36]
 
     if not async_mode:

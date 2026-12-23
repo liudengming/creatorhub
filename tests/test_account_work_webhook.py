@@ -30,6 +30,17 @@ class AccountWorkWebhookTests(unittest.IsolatedAsyncioTestCase):
             ))
             session.commit()
 
+    def test_all_events_preserves_explicit_data_subscription(self):
+        from app.api.notifications import _normalize_webhook_events
+        from app.event_center import _subscribed
+
+        for events in (["*", ACCOUNT_WORK_UPSERTED], [ACCOUNT_WORK_UPSERTED, "*"]):
+            saved = _normalize_webhook_events(events)
+            sub = WebhookSubscription(event_types=json.dumps(saved))
+            self.assertTrue(_subscribed(sub, ACCOUNT_WORK_UPSERTED))
+            self.assertTrue(_subscribed(sub, "publish.failed"))
+            self.assertFalse(_subscribed(sub, "data.other"))
+
     def test_wildcard_and_rollback_do_not_create_events(self):
         self.subscribe("*")
         self.subscribe("data.*", name="wildcard")
@@ -51,6 +62,40 @@ class AccountWorkWebhookTests(unittest.IsolatedAsyncioTestCase):
         with Session(self.db) as session:
             self.assertEqual(session.exec(select(WebhookEvent)).all(), [])
             self.assertEqual([row.item_id for row in session.exec(select(AccountWork))], ["123"])
+
+    def test_channels_nonce_is_stored_and_used_for_record_and_aggregate(self):
+        self.subscribe(ACCOUNT_WORK_UPSERTED)
+        with Session(self.db) as session:
+            for nonce in ("000987", "000987", "000988"):
+                writer = AccountWorkWriter(session, 1, "shipinhao", self.now)
+                writer.upsert({"item_id": "123", "raw_json": json.dumps({"objectId": "export/abc", "objectNonce": nonce})})
+                writer.flush_events()
+                session.commit()
+            self.assertEqual(session.exec(select(AccountWork)).one().item_id, "000988")
+            events = session.exec(select(WebhookEvent).order_by(WebhookEvent.id)).all()
+            self.assertEqual([json.loads(e.payload_json)["record"]["item_id"] for e in events],
+                             ["000987", "000988"])
+            self.assertEqual([e.aggregate_id for e in events], ["shipinhao:1:000987", "shipinhao:1:000988"])
+
+    def test_channels_legacy_work_migration_and_resync(self):
+        from app.db import _migrate_channels_work_ids
+
+        raw = '{"objectId":"123","objectNonce":"000987"}'
+        with Session(self.db) as session:
+            work = AccountWork(platform="shipinhao", account_id=1, item_id="123", raw_json=raw)
+            session.add(work)
+            session.commit()
+            pk = work.id
+        with self.db.begin() as connection:
+            _migrate_channels_work_ids(connection)
+            _migrate_channels_work_ids(connection)
+        with Session(self.db) as session:
+            self.assertEqual(session.get(AccountWork, pk).item_id, "000987")
+            writer = AccountWorkWriter(session, 1, "shipinhao", self.now)
+            row, created = writer.upsert({"item_id": "123", "raw_json": raw, "play_count": 42})
+            self.assertFalse(created)
+            self.assertEqual(row.id, pk)
+            self.assertEqual(session.exec(select(AccountWork)).one().play_count, 42)
 
     def test_outbox_failure_preserves_work_commit(self):
         self.subscribe(ACCOUNT_WORK_UPSERTED)
@@ -98,7 +143,7 @@ class AccountWorkWebhookTests(unittest.IsolatedAsyncioTestCase):
         cover = "https://media.example.com/cover.jpg"
         initial = {
             "item_id": "123",
-            "raw_json": json.dumps({"aweme_id": "123", "video": {"play_addr": {"url_list": [video_url]}}}),
+            "raw_json": json.dumps({"aweme_id": "123", "video": {"duration": 12500, "play_addr": {"url_list": [video_url]}}}),
         }
 
         for item in (initial, {"item_id": "123", "cover_url": cover}, {"item_id": "123", "cover_url": cover}):
@@ -125,6 +170,8 @@ class AccountWorkWebhookTests(unittest.IsolatedAsyncioTestCase):
             await dispatch_event(event_id)
         record = send.await_args.kwargs["envelope"]["data"]["record"]
         self.assertEqual(record["video_url"], video_url)
+        self.assertEqual(record["duration"], 12500)
+        self.assertNotIn("duration_seconds", record)
         self.assertEqual(record["cover_url"], cover)
         self.assertEqual(record["author"], {
             "account_id": 1,
@@ -165,6 +212,38 @@ class AccountWorkWebhookTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(record["platform"], expected)
                 self.assertEqual(record["author"]["platform"], expected)
 
+    def test_xhs_creator_duration_in_queued_event(self):
+        self.subscribe(ACCOUNT_WORK_UPSERTED)
+        with Session(self.db) as session:
+            writer = AccountWorkWriter(session, 1, "xhs", self.now)
+            writer.upsert({"item_id": "123", "media_type": "video",
+                           "raw_json": '{"id":"123","video_info":{"duration":17}}'})
+            writer.flush_events()
+            session.commit()
+            event = session.exec(select(WebhookEvent)).one()
+            self.assertEqual(json.loads(event.payload_json)["record"]["duration"], 17)
+
+    def test_duration_without_playback_url(self):
+        cases = (
+            ("douyin", {"duration": 12500}, 12500),
+            ("kuaishou", {"photo": {"duration": "12500"}}, "12500"),
+            ("xhs", {"videoInfo": {"duration": "17"}}, "17"),
+            ("xhs", {"noteCard": {"video": {"capa": {"duration": 12}}}}, 12),
+            ("shipinhao", {"objectDesc": {"media": [{"videoPlayLen": 12}]}}, 12000),
+            ("shipinhao", {"desc": {"media": [{"videoPlayLen": "12.5"}]}}, 12500),
+            ("shipinhao", {"desc": {"media": [{"videoPlayLen": 0}]}}, 0),
+            ("shipinhao", {"media": [{"videoPlayLen": "bad", "durationMs": 12500}]}, 12500),
+            ("shipinhao", {"media": [{"durationMs": 12500}]}, 12500),
+            ("douyin", {"duration": 0}, 0),
+            ("douyin", {"duration": True}, None),
+        )
+        for platform, raw, expected in cases:
+            with self.subTest(platform=platform, raw=raw):
+                row = AccountWork(platform=platform, raw_json=json.dumps(raw))
+                self.assertEqual(_account_work_data(row)["duration"], expected)
+                row.media_type = "images"
+                self.assertIsNone(_account_work_data(row)["duration"])
+
     def test_media_addresses_support_platform_snapshot_shapes(self):
         url = "https://media.example.com/work.mp4"
         cases = {
@@ -201,6 +280,7 @@ class AccountWorkWebhookTests(unittest.IsolatedAsyncioTestCase):
                 record = _account_work_data(row)
                 self.assertIsNone(record["cover_url"])
                 self.assertIsNone(record["video_url"])
+                self.assertIsNone(record["duration"])
 
     async def test_only_changed_public_data_is_sent_to_explicit_subscriber(self):
         self.subscribe("*", name="alerts")

@@ -15,6 +15,7 @@ from app.db import get_session
 from app.event_center import (
     WEBHOOK_EVENTS,
     WEBHOOK_EVENT_LABELS,
+    delete_webhook_history,
     dispatch_event,
     dispatch_pending,
     merge_and_validate_headers,
@@ -26,6 +27,7 @@ from app.event_center import (
 from app.models import (
     NotificationChannel,
     NotificationDeliveryLog,
+    WebhookDelivery,
     WebhookEvent,
     WebhookSubscription,
 )
@@ -54,6 +56,7 @@ class WebhookSubscriptionIn(BaseModel):
     url: str
     secret: str = ""
     headers: Dict[str, Any] = PydanticField(default_factory=dict)
+    verify_ssl: bool = True
     timeout_seconds: int = 10
     event_types: list[str] = PydanticField(default_factory=lambda: ["*"])
     enabled: bool = True
@@ -65,6 +68,7 @@ class WebhookSubscriptionUpdate(BaseModel):
     secret: str | None = None
     clear_secret: bool = False
     headers: Dict[str, Any] | None = None
+    verify_ssl: bool | None = None
     timeout_seconds: int | None = None
     event_types: list[str] | None = None
     enabled: bool | None = None
@@ -76,6 +80,7 @@ class WebhookDraftTestIn(BaseModel):
     secret: str | None = None
     clear_secret: bool = False
     headers: Dict[str, Any] | None = None
+    verify_ssl: bool = True
     timeout_seconds: int = 10
     webhook_id: int | None = None
 
@@ -100,10 +105,10 @@ def _normalize_webhook_events(raw: list[str] | None) -> list[str]:
         val = str(item or "").strip()
         if not val:
             continue
-        if val == "*":
-            return ["*"]
         if val not in cleaned:
             cleaned.append(val[:80])
+    if "*" in cleaned:
+        return ["*", *(key for key in cleaned if key.startswith("data."))]
     return cleaned or ["*"]
 
 
@@ -116,6 +121,7 @@ def _webhook_subscription_dict(row: WebhookSubscription) -> dict:
         "secret_configured": bool(row.secret),
         "headers": redact_headers(raw_headers),
         "headers_count": len(raw_headers),
+        "verify_ssl": row.verify_ssl is not False,
         "timeout_seconds": normalize_timeout(getattr(row, "timeout_seconds", 10)),
         "event_types": json.loads(row.event_types or "[]"),
         "enabled": row.enabled,
@@ -191,6 +197,7 @@ async def test_draft_webhook(body: WebhookDraftTestIn):
         url=url,
         secret=secret,
         custom_headers=headers,
+        verify_ssl=body.verify_ssl,
         timeout_seconds=normalize_timeout(body.timeout_seconds),
         subscription_id=body.webhook_id,
         subscription_name=body.name.strip() or "Webhook",
@@ -215,6 +222,7 @@ async def create_webhook(body: WebhookSubscriptionIn):
             url=_validate_webhook_url(body.url),
             secret=body.secret,
             headers_json=json.dumps(headers, ensure_ascii=False),
+            verify_ssl=body.verify_ssl,
             timeout_seconds=normalize_timeout(body.timeout_seconds),
             event_types=json.dumps(_normalize_webhook_events(body.event_types), ensure_ascii=False),
             enabled=body.enabled,
@@ -240,6 +248,8 @@ async def update_webhook(webhook_id: int, body: WebhookSubscriptionUpdate):
         if body.headers is not None:
             merged_headers = merge_and_validate_headers(parse_headers(row.headers_json), body.headers)
             row.headers_json = json.dumps(merged_headers, ensure_ascii=False)
+        if body.verify_ssl is not None:
+            row.verify_ssl = body.verify_ssl
         if body.timeout_seconds is not None:
             row.timeout_seconds = normalize_timeout(body.timeout_seconds)
         if body.event_types is not None:
@@ -260,12 +270,14 @@ async def test_webhook(webhook_id: int):
         url = row.url
         secret = row.secret or ""
         headers = parse_headers(row.headers_json)
+        verify_ssl = row.verify_ssl is not False
         timeout_seconds = normalize_timeout(row.timeout_seconds)
         name = row.name or f"Webhook #{row.id}"
     res = await test_webhook_subscription(
         url=url,
         secret=secret,
         custom_headers=headers,
+        verify_ssl=verify_ssl,
         timeout_seconds=timeout_seconds,
         subscription_id=webhook_id,
         subscription_name=name,
@@ -287,9 +299,11 @@ async def delete_webhook(webhook_id: int):
 
 
 @router.get("/api/webhook-events")
-async def list_webhook_events(status: str = "", event_type: str = "", limit: int = 100):
+async def list_webhook_events(status: str = "", event_type: str = "", limit: int = 100, event_id: int | None = None):
     with get_session() as session:
         stmt = select(WebhookEvent)
+        if event_id is not None:
+            stmt = stmt.where(WebhookEvent.id == event_id)
         if status == "skipped":
             stmt = stmt.where(
                 (WebhookEvent.status == "skipped")
@@ -324,16 +338,39 @@ async def list_webhook_events(status: str = "", event_type: str = "", limit: int
     ]
 
 
+@router.get("/api/webhook-deliveries")
+async def list_webhook_deliveries(event_id: int | None = None, subscription_id: int | None = None,
+                                  status: str = "", limit: int = 300):
+    stmt = select(WebhookDelivery, WebhookEvent.event_type, WebhookEvent.aggregate_id).join(
+        WebhookEvent, WebhookDelivery.event_id == WebhookEvent.id
+    )
+    if event_id is not None:
+        stmt = stmt.where(WebhookDelivery.event_id == event_id)
+    if subscription_id is not None:
+        stmt = stmt.where(WebhookDelivery.subscription_id == subscription_id)
+    if status in ("ok", "failed"):
+        stmt = stmt.where(WebhookDelivery.ok == (status == "ok"))
+    stmt = stmt.order_by(WebhookDelivery.id.desc())
+    if event_id is None:
+        stmt = stmt.limit(max(1, min(limit, 1000)))
+    with get_session() as session:
+        return [
+            {**delivery.model_dump(), "sent_at": metadata_service._queue_iso(delivery.sent_at),
+             "event_type": kind, "event_label": WEBHOOK_EVENT_LABELS.get(kind, kind),
+             "aggregate_id": aggregate}
+            for delivery, kind, aggregate in session.exec(stmt)
+        ]
+
+
 @router.delete("/api/webhook-events")
 async def clear_webhook_events(scope: str = "done"):
     with get_session() as session:
-        stmt = select(WebhookEvent)
+        stmt = select(WebhookEvent.id)
         if scope != "all":
             stmt = stmt.where(WebhookEvent.status.in_(["delivered", "skipped", "failed"]))
         rows = session.exec(stmt).all()
         deleted = len(rows)
-        for row in rows:
-            session.delete(row)
+        delete_webhook_history(session, list(rows))
         session.commit()
     return {"ok": True, "deleted": deleted}
 

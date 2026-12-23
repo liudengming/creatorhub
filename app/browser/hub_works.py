@@ -11,7 +11,7 @@ from sqlmodel import select
 
 from app.db import get_session
 from app.models import AccountWork
-from app.work_snapshots import channels_share_url, read_work_snapshot, serialize_work_snapshot
+from app.work_snapshots import channels_object_id, channels_share_url, read_work_snapshot, serialize_work_snapshot
 from app.browser.channels_fetcher import fetch_channels_works
 from app.browser.douyin_creator_works import fetch_douyin_creator_works
 from app.browser.fetcher import fetch_videos
@@ -377,8 +377,8 @@ async def fetch_account_works(mgr: BrowserManager, identity, platform: str, uid:
                             AccountWork.platform == "shipinhao",
                         ))
                         linked_ids = {
-                            item_id for item_id, raw_json in snapshots
-                            if channels_share_url(read_work_snapshot(raw_json))
+                            channels_object_id(snapshot, item_id) for item_id, raw_json in snapshots
+                            if channels_share_url(snapshot := read_work_snapshot(raw_json))
                         }
                 except Exception:
                     linked_ids = None

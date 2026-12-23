@@ -10,7 +10,7 @@ from app.services.account_work_events import AccountWorkEvents
 from app.models import AccountWork
 from app.work_snapshots import (
     DOUYIN_CREATOR_ANALYTICS,
-    channels_share_url,
+    channels_share_url, channels_nonce, channels_object_id,
     douyin_creator_analytics,
     read_work_snapshot,
     serialize_work_snapshot,
@@ -35,19 +35,36 @@ class AccountWorkWriter:
         session.exec(update(AccountWork).where(false()).values(fetched_at=fetched_at))
         self.events = AccountWorkEvents(session, fetched_at)
         self.rows = {}
+        self.by_object_id = {}
         for row in session.exec(select(AccountWork).where(
                 AccountWork.account_id == account_id).order_by(AccountWork.id)):
             self.rows.setdefault(row.item_id, row)
+            if platform == "shipinhao":
+                oid = channels_object_id(read_work_snapshot(row.raw_json), row.item_id)
+                self.by_object_id.setdefault(oid, row)
 
     def upsert(self, item: Mapping[str, Any], *, media_type_on_insert: str = "video") -> tuple[AccountWork, bool]:
         item_id = item["item_id"]
-        row = self.rows.get(item_id)
+        if self.platform == "shipinhao":
+            snapshot = read_work_snapshot(item.get("raw_json") or "")
+            oid = channels_object_id(snapshot, item_id)
+            nonce = channels_nonce(snapshot)
+            row = self.by_object_id.get(oid) or self.rows.get(nonce or item_id)
+            item_id = nonce or (row.item_id if row else item_id)
+        else:
+            row = self.rows.get(item_id)
         created = row is None
         previous_data = self.events.snapshot(row)
         if created:
             row = AccountWork(platform=self.platform, account_id=self.account_id, item_id=item_id,
                               media_type=media_type_on_insert)
             self.rows[item_id] = row
+        if self.platform == "shipinhao":
+            self.by_object_id[oid] = row
+            if row.item_id != item_id and item_id not in self.rows:
+                self.rows.pop(row.item_id, None)
+                row.item_id = item_id
+                self.rows[item_id] = row
         for key, value in item.items():
             if key in _WORK_FIELDS and value is not None and (key != "raw_json" or value):
                 if key == "raw_json" and self.platform == "shipinhao" and not created:

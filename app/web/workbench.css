@@ -5624,6 +5624,15 @@ button.n-type-card.active:hover {
   color:var(--success);
   background:var(--success-soft);
 }
+#uimodal .form-field > label.wh-verify-ssl {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  width:fit-content;
+  margin:8px 0 0;
+  cursor:pointer;
+}
+.wh-verify-ssl input { flex:none; margin:0; }
 .n-clear-secret {
   margin-left:auto;
   display:inline-flex;
@@ -5882,6 +5891,10 @@ button.wh-copy-btn {
 .wh-ev-group-title { font-size:11.5px; font-weight:620; color:var(--mut); letter-spacing:.01em; }
 .wh-hdr-list { display:flex; flex-direction:column; gap:8px; }
 .wh-hdr-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.35fr) auto; gap:8px; align-items:center; }
+#wh-delivery-list { max-height:32vh; overflow:auto; padding:0 12px; overflow-wrap:anywhere; font-size:13px; }
+.wh-delivery-row { display:grid; gap:4px; padding:10px 0; }
+.wh-delivery-row + .wh-delivery-row { border-top:1px solid var(--hairline); }
+.wh-delivery-row .wh-inspect-meta { align-items:center; }
 .wh-inspect-meta { display:flex; flex-wrap:wrap; gap:6px; }
 .wh-inspect-err {
   padding:12px 14px;

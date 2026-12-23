@@ -729,6 +729,7 @@ class WebhookSubscription(SQLModel, table=True):
     url: str = ""
     secret: str = ""
     headers_json: str = "{}"       # JSON: 自定义 HTTP 请求头（读取接口自动脱敏）
+    verify_ssl: bool = True
     timeout_seconds: int = 10      # 单次投递超时秒数（3–30）
     event_types: str = "[]"
     enabled: bool = Field(default=True, index=True)
@@ -753,6 +754,22 @@ class WebhookEvent(SQLModel, table=True):
     last_error: str = ""
     created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
     delivered_at: Optional[datetime] = None
+
+
+class WebhookDelivery(SQLModel, table=True):
+    """One outbound attempt per matching subscription. Payload stays on WebhookEvent."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    event_id: int = Field(index=True)
+    subscription_id: int = Field(index=True)
+    subscription_name: str
+    destination: str
+    attempt: int
+    sent_at: datetime
+    ok: bool
+    status_code: int = 0
+    latency_ms: int = 0
+    error: str = ""
+    response_preview: str = ""
 
 
 class DanmakuWatch(SQLModel, table=True):

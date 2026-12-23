@@ -14329,6 +14329,7 @@ const N_CHANNEL_META = {
 
 let N_TYPE_FILTER = "";
 let N_HISTORY_ITEMS = [];
+let historyRequestId = 0;
 let N_HISTORY_STATS = { total_24h: 0, ok_24h: 0, failed_24h: 0 };
 let N_HISTORY_LOADED = false;
 
@@ -14911,6 +14912,8 @@ async function refreshChannels() {
 }
 
 function onNotificationHistoryFilterChange() {
+  N_HISTORY_ITEMS = [];
+  renderNotificationHistoryRows();
   N_PAGERS.history.page = 1;
   refreshNotificationHistory();
 }
@@ -14921,6 +14924,7 @@ function renderNotificationHistoryRows() {
   if ($("n-hist-count")) $("n-hist-count").textContent = `共 ${N_HISTORY_ITEMS.length} 条记录`;
   const pageRows = nPagerSlice("history", N_HISTORY_ITEMS);
   tbody.innerHTML = pageRows.map(row => {
+    if (row.subscription_id != null) return renderWebhookDeliveryRow(row);
     const meta = N_CHANNEL_META[row.channel_type] || { label: row.channel_type, badge: "N", tone: "default" };
     const preview = (row.body_preview || "").replace(/\s+/g, " ").trim();
     return `<tr>
@@ -14947,23 +14951,65 @@ function renderNotificationHistoryRows() {
         ${row.channel_id ? `<button type="button" class="ghost sm" onclick="resendNotificationLog(${row.id}, this)">${ic("i-refresh")}重发</button>` : `<span class="mut">—</span>`}
       </td>
     </tr>`;
-  }).join("") || empty(6, "还没有推送记录", "i-clock", "触发监控提醒、发布通知或点击「测试」后，投递记录会自动显示在这里。");
+  }).join("") || empty(6, "还没有推送记录", "i-clock", $("n-hist-source")?.value === "webhooks" ? "新事件投递后会按订阅显示明细。" : "触发监控提醒、发布通知或点击「测试」后，投递记录会自动显示在这里。");
+}
+
+function renderWebhookDeliveryRow(row) {
+  return `<tr>
+    <td class="num mut">${esc(fmtShareHistoryTime(row.sent_at))}</td>
+    <td><b>${esc(row.subscription_name)}</b> <span class="mut">#${Number(row.subscription_id)}</span>
+      <div class="mut">${esc(row.destination)}</div></td>
+    <td><span class="meta-chip">${esc(row.event_label)}</span></td>
+    <td class="wrap n-hist-content">事件 #${Number(row.event_id)} · 第 ${Number(row.attempt)} 次
+      <div class="mut n-hist-preview">${esc(row.aggregate_id)}</div></td>
+    <td><div class="n-hist-res">${webhookDeliveryResult(row)}</div>
+      ${row.error ? `<div class="n-health-err" title="${esc(row.error)}">${esc(row.error.slice(0,64))}</div>` : ""}</td>
+    <td class="acttd"><button type="button" class="ghost sm" onclick="inspectWebhookEvent(${Number(row.event_id)}, true)">详情</button></td>
+  </tr>`;
+}
+
+function webhookDeliveryResult(row) {
+  return `<span class="pill ${row.ok ? "active" : "invalid"}">${row.ok ? "成功" : "失败"}</span>
+    <span class="mut num">${row.status_code ? "HTTP " + Number(row.status_code) : "无 HTTP 响应"} · ${Number(row.latency_ms)} ms</span>`;
 }
 
 async function refreshNotificationHistory(quiet = false) {
+  const requestId = ++historyRequestId;
+  const webhook = $("n-hist-source")?.value === "webhooks";
+  $("n-hist-event-filter").hidden = webhook;
+  $("n-hist-sub-filter").hidden = !webhook;
+  $("n-hist-clear").hidden = webhook;
   const status = $("n-hist-status")?.value || "";
   const eventType = $("n-hist-event")?.value || "";
   const params = new URLSearchParams({ limit: "300" });
   if (status) params.set("status", status);
-  if (eventType) params.set("event_type", eventType);
+  if (!webhook && eventType) params.set("event_type", eventType);
   try {
+    if (webhook) {
+      const select = $("n-hist-sub");
+      const selected = select.value;
+      if (selected) params.set("subscription_id", selected);
+      const [rows, subs] = await Promise.all([
+        api("/api/webhook-deliveries?" + params.toString()), api("/api/webhooks"),
+      ]);
+      if (requestId !== historyRequestId) return;
+      select.replaceChildren(new Option("全部订阅", ""));
+      for (const sub of subs) select.add(new Option((sub.name || "Webhook") + " #" + sub.id, sub.id));
+      if (selected && !subs.some(sub => String(sub.id) === selected)) select.add(new Option("已删除 #" + selected, selected));
+      select.value = selected;
+      N_HISTORY_ITEMS = rows;
+      renderNotificationHistoryRows();
+      return;
+    }
     const data = await api("/api/notifications/history?" + params.toString());
+    if (requestId !== historyRequestId) return;
     N_HISTORY_LOADED = true;
     N_HISTORY_ITEMS = Array.isArray(data?.items) ? data.items : [];
     N_HISTORY_STATS = data?.stats || N_HISTORY_STATS;
     renderNotificationStats();
     renderNotificationHistoryRows();
   } catch (e) {
+    if (requestId !== historyRequestId) return;
     if (!quiet) toast("加载推送记录失败：" + e.message, "err");
   }
 }
@@ -15013,6 +15059,8 @@ const WH_EVENT_LABEL = Object.fromEntries([
   ["webhook.test", "连通性测试"],
 ]);
 const WH_KNOWN_EVENT_KEYS = new Set(WH_EVENT_META.map(item => item.key));
+const WH_ALL_EVENTS = ["*", ...WH_EVENT_META.filter(e => e.explicit).map(e => e.key)];
+
 
 let WEBHOOK_EVENTS_CACHE = [];
 let WEBHOOK_STATS_CACHE = { total_24h: 0, delivered_24h: 0, failed_24h: 0, skipped_24h: 0, pending_total: 0, failed_total: 0 };
@@ -15081,9 +15129,9 @@ function renderWebhookStats() {
 
 function renderWebhookEventChips(eventTypes) {
   const list = Array.isArray(eventTypes) && eventTypes.length ? eventTypes : ["*"];
-  if (list.includes("*")) return `<span class="meta-chip n-ev-all">全部事件 (*)</span>`;
+  if (WH_ALL_EVENTS.every(key => list.includes(key))) return `<span class="meta-chip n-ev-all">全部事件</span>`;
   const head = list.slice(0, 2).map(ev => {
-    const label = WH_EVENT_LABEL[ev];
+    const label = ev === "*" ? "全部业务事件" : WH_EVENT_LABEL[ev];
     return `<span class="meta-chip" title="${esc(ev)}">${esc(label || ev)}</span>`;
   }).join("");
   const rest = list.length > 2
@@ -15141,6 +15189,7 @@ function renderWebhookSubRows() {
     const tags = [
       row.secret_configured ? "HMAC-SHA256" : "未加签",
       row.headers_count ? `${row.headers_count} 个自定义头` : "",
+      row.verify_ssl === false ? "证书校验已关闭" : "",
       Number(row.timeout_seconds || 10) !== 10 ? `超时 ${row.timeout_seconds}s` : "",
     ].filter(Boolean);
     return `<tr>
@@ -15255,26 +15304,27 @@ function addWebhookHeaderRow(key = "", val = "", preserved = false) {
   list.insertAdjacentHTML("beforeend", webhookHeaderRowHtml(key, val, preserved));
 }
 
-function renderWebhookEventsPicker(eventTypes = ["*"]) {
-  const list = Array.isArray(eventTypes) && eventTypes.length ? eventTypes : ["*"];
-  const isAll = list.includes("*");
-  const selected = new Set(isAll ? WH_EVENT_META.filter(e => !e.explicit).map(e => e.key) : list.filter(k => WH_KNOWN_EVENT_KEYS.has(k)));
-  const customPatterns = isAll ? [] : list.filter(k => k !== "*" && !WH_KNOWN_EVENT_KEYS.has(k));
+function renderWebhookEventsPicker(eventTypes = WH_ALL_EVENTS) {
+  const list = Array.isArray(eventTypes) ? eventTypes : [];
+  const wildcard = list.includes("*");
+  const selected = new Set(WH_EVENT_META.filter(e => list.includes(e.key) || (wildcard && !e.explicit)).map(e => e.key));
+  const isAll = selected.size === WH_KNOWN_EVENT_KEYS.size;
+  const customPatterns = list.filter(k => k !== "*" && !WH_KNOWN_EVENT_KEYS.has(k));
   const groups = [...new Set(WH_EVENT_META.map(e => e.group))];
   return `
     <div class="n-events-panel" id="whm-events-panel">
       <label class="switch-row n-events-all-row">
-        <input type="checkbox" id="whm-ev-all" ${isAll ? "checked" : ""} onchange="$('whm-ev-custom').hidden = this.checked">
-        <span class="switch-copy"><b>订阅全部业务事件 (*)</b><span>数据同步需要关闭此项后单独勾选。其他事件支持通配符（如 <code>live.*</code>、<code>publish.*</code>）</span></span>
+        <input type="checkbox" id="whm-ev-all" ${isAll ? "checked" : ""} onchange="applyWebhookEventPreset(this.checked ? 'all' : 'none')">
+        <span class="switch-copy"><b>订阅全部事件</b><span>包含绑定账号作品同步。关闭后清空已勾选的事件，可重新选择。</span></span>
       </label>
-      <div class="n-events-custom" id="whm-ev-custom" ${isAll ? "hidden" : ""}>
+      <div class="n-events-custom" id="whm-ev-custom">
         <div class="n-events-preset-bar">
           <span class="mut">快捷预设：</span>
           <button type="button" class="ghost sm" onclick="applyWebhookEventPreset('alerts')">核心异常告警</button>
           <button type="button" class="ghost sm" onclick="applyWebhookEventPreset('publish')">发布与监控</button>
           <button type="button" class="ghost sm" onclick="applyWebhookEventPreset('crm')">直播与社群</button>
           <button type="button" class="ghost sm" onclick="applyWebhookEventPreset('accountWork')">仅绑定账号作品</button>
-          <button type="button" class="ghost sm" onclick="applyWebhookEventPreset('all')">全选业务事件</button>
+          <button type="button" class="ghost sm" onclick="applyWebhookEventPreset('all')">全选事件</button>
         </div>
         ${groups.map(group => `
           <div class="wh-ev-group">
@@ -15282,7 +15332,7 @@ function renderWebhookEventsPicker(eventTypes = ["*"]) {
             <div class="n-event-chips">
               ${WH_EVENT_META.filter(e => e.group === group).map(ev => `
                 <label class="n-event-chip${selected.has(ev.key) ? " is-checked" : ""}" title="${esc(ev.key)}">
-                  <input type="checkbox" data-whev="${esc(ev.key)}" ${selected.has(ev.key) ? "checked" : ""} onchange="this.closest('.n-event-chip').classList.toggle('is-checked', this.checked)">
+                  <input type="checkbox" data-whev="${esc(ev.key)}" ${selected.has(ev.key) ? "checked" : ""} onchange="syncWebhookEventSelection()">
                   <span>${esc(ev.label)}</span>
                 </label>`).join("")}
             </div>
@@ -15295,21 +15345,28 @@ function renderWebhookEventsPicker(eventTypes = ["*"]) {
     </div>`;
 }
 
+function syncWebhookEventSelection() {
+  const boxes = [...document.querySelectorAll("#whm-ev-custom input[data-whev]")];
+  for (const cb of boxes) cb.closest(".n-event-chip").classList.toggle("is-checked", cb.checked);
+  $("whm-ev-all").checked = boxes.length > 0 && boxes.every(cb => cb.checked);
+}
+
 function applyWebhookEventPreset(preset) {
   const presets = {
     alerts: ["account.invalid", "publish.failed", "work.health_alert", "work.growth_alert"],
     publish: ["publish.completed", "publish.failed", "monitor.new_work", "monitor.new_comment", "monitor.new_danmaku"],
     crm: ["live.lead.created", "live.lead.updated", "group.members.changed"],
     accountWork: ["data.account_work.upserted"],
-    all: WH_EVENT_META.filter(e => !e.explicit).map(e => e.key),
+    all: [...WH_KNOWN_EVENT_KEYS],
+    none: [],
   };
   const wanted = new Set(presets[preset] || []);
   const box = $("whm-ev-custom");
   if (!box) return;
   box.querySelectorAll("input[data-whev]").forEach(cb => {
     cb.checked = wanted.has(cb.dataset.whev);
-    cb.closest(".n-event-chip")?.classList.toggle("is-checked", cb.checked);
   });
+  syncWebhookEventSelection();
 }
 
 function collectWebhookModalData(isEdit, existing) {
@@ -15319,12 +15376,13 @@ function collectWebhookModalData(isEdit, existing) {
   const clearSecret = Boolean($("whm-clear-secret")?.checked);
   const timeout = Math.max(3, Math.min(30, Math.round(Number($("whm-timeout")?.value || 10)) || 10));
 
-  let eventTypes = ["*"];
-  if (!$("whm-ev-all")?.checked) {
-    const picked = [...document.querySelectorAll("#whm-ev-custom input[data-whev]:checked")].map(cb => cb.dataset.whev);
-    const custom = ($("whm-custom-events")?.value || "").replace(/，/g, ",").split(",").map(s => s.trim()).filter(Boolean);
-    eventTypes = [...new Set([...picked, ...custom])];
-  }
+  const picked = [...document.querySelectorAll("#whm-ev-custom input[data-whev]:checked")].map(cb => cb.dataset.whev);
+  const custom = ($("whm-custom-events")?.value || "").replace(/，/g, ",").split(",").map(s => s.trim()).filter(Boolean);
+  // Preserve historical business-only wildcards without implicitly adding data events.
+  const keepWildcard = existing?.event_types?.includes("*") && WH_EVENT_META.every(e => e.explicit || picked.includes(e.key));
+  const events = $("whm-ev-all")?.checked ? WH_ALL_EVENTS
+    : keepWildcard ? ["*", ...picked.filter(key => key.startsWith("data."))] : picked;
+  const eventTypes = [...new Set([...events, ...custom])];
 
   const headers = {};
   document.querySelectorAll("#whm-headers-list .wh-hdr-row").forEach(row => {
@@ -15336,7 +15394,7 @@ function collectWebhookModalData(isEdit, existing) {
     else if (valInput?.dataset.preserved === "1") headers[k] = N_MASK;
   });
 
-  const payload = { name, url, event_types: eventTypes, headers, timeout_seconds: timeout };
+  const payload = { name, url, event_types: eventTypes, headers, timeout_seconds: timeout, verify_ssl: $("whm-verify-ssl")?.checked !== false };
   if (isEdit) {
     if (clearSecret) payload.clear_secret = true;
     else if (secretRaw) payload.secret = secretRaw;
@@ -15355,7 +15413,7 @@ function validateWebhookModalPayload(payload) {
     return { ok: false, error: "接收地址必须是完整的 http:// 或 https:// 地址", fieldId: "whm-url" };
   }
   if (!payload.event_types || !payload.event_types.length) {
-    return { ok: false, error: "请至少勾选 1 个订阅事件，或开启「订阅全部业务事件」", fieldId: "" };
+    return { ok: false, error: "请至少勾选 1 个订阅事件，或开启「订阅全部事件」", fieldId: "" };
   }
   return { ok: true };
 }
@@ -15374,6 +15432,7 @@ async function testDraftWebhookModal(btn, webhookId = null, existing = null) {
     url: data.url,
     name: data.name || "Webhook",
     headers: data.headers,
+    verify_ssl: data.verify_ssl,
     timeout_seconds: data.timeout_seconds,
   };
   if (webhookId) reqBody.webhook_id = webhookId;
@@ -15420,6 +15479,11 @@ async function openWebhookModal(id = 0) {
             <label for="whm-url">接收地址（Callback URL）<span class="n-req">*</span></label>
             <input id="whm-url" type="url" value="${esc(existing?.url || "")}" placeholder="https://example.com/webhooks/creatorhub">
             <div class="field-help">出站请求采用 <code>POST application/json</code>，不跟随重定向，并携带 <code>X-CreatorHub-Signature-256</code> 签名头。</div>
+            <label class="wh-verify-ssl">
+              <input id="whm-verify-ssl" type="checkbox" ${existing?.verify_ssl === false ? "" : "checked"}>
+              <span>校验 HTTPS 证书</span>
+            </label>
+            <div class="field-help">关闭后无法确认接收服务器身份，投递数据和自定义请求头可能泄露。仅影响本条订阅。</div>
           </div>
           <div class="form-field n-field-item is-full">
             <div class="n-field-label-row">
@@ -15436,7 +15500,7 @@ async function openWebhookModal(id = 0) {
             </div>
           </div>
         </div>
-        ${renderWebhookEventsPicker(existing?.event_types || ["*"])}
+        ${renderWebhookEventsPicker(existing?.event_types)}
         <details class="collection-advanced"${hasAdvanced ? " open" : ""}>
           <summary>高级选项（请求超时与自定义 HTTP 请求头）</summary>
           <div class="collection-advanced-body stack">
@@ -15564,7 +15628,7 @@ async function dispatchPendingWebhooks(btn = null) {
 }
 
 async function clearWebhookEvents() {
-  if (!await uiConfirm({ title: "清空 Webhook 历史事件", message: "清空已完成、跳过与失败的历史事件记录？待投递中的事件将保留。", okText: "清空历史", danger: true })) return;
+  if (!await uiConfirm({ title: "清空 Webhook 历史事件", message: "清空已完成、跳过与失败的历史事件及其投递明细？待投递中的事件将保留。", okText: "清空历史", danger: true })) return;
   try {
     const r = await api("/api/webhook-events?scope=done", { method: "DELETE" });
     toast(`已清理 ${Number(r.deleted || 0)} 条历史事件`, "ok");
@@ -15572,8 +15636,34 @@ async function clearWebhookEvents() {
   } catch (e) { toast("清理失败：" + e.message, "err"); }
 }
 
-function inspectWebhookEvent(id) {
-  const row = WEBHOOK_EVENTS_CACHE.find(item => item.id === Number(id));
+async function loadWebhookDeliveryDetails(id, container) {
+  try {
+    const rows = await api("/api/webhook-deliveries?event_id=" + id);
+    if (!rows.length) {
+      container.textContent = "暂无投递明细。升级前的投递无法追溯到单个订阅。";
+      return;
+    }
+    container.innerHTML = rows.map(row => `
+      <div class="wh-delivery-row">
+        <div class="wh-inspect-meta"><b>${esc(row.subscription_name)} #${Number(row.subscription_id)}</b>
+          ${webhookDeliveryResult(row)}</div>
+        <div class="mut">第 ${Number(row.attempt)} 次 · ${esc(fmtShareHistoryTime(row.sent_at))} · ${esc(row.destination)}</div>
+        ${row.error ? `<div class="n-health-err">${esc(row.error)}</div>` : ""}
+        ${row.response_preview && !row.error.includes(row.response_preview) ? `<div>响应摘要　${esc(row.response_preview)}</div>` : ""}
+      </div>`).join("");
+  } catch (e) {
+    container.textContent = "加载投递明细失败，" + e.message;
+  }
+}
+
+async function inspectWebhookEvent(id, fromHistory = false) {
+  let row = WEBHOOK_EVENTS_CACHE.find(item => item.id === Number(id));
+  if (fromHistory) {
+    try {
+      [row] = await api("/api/webhook-events?event_id=" + Number(id));
+      if (!row) return toast("事件已清理", "err");
+    } catch (e) { return toast("读取事件失败，" + e.message, "err"); }
+  }
   if (!row) return;
   const envelope = {
     id: row.id,
@@ -15596,6 +15686,10 @@ function inspectWebhookEvent(id) {
       </div>
       ${row.last_error ? `<div class="wh-inspect-err"><b>最近错误</b><pre>${esc(row.last_error)}</pre></div>` : ""}
       <div class="wh-code-card">
+        <div class="wh-code-head"><span>订阅投递明细</span><span class="mut">重投会发送给所有匹配订阅</span></div>
+        <div id="wh-delivery-list" aria-live="polite">正在加载…</div>
+      </div>
+      <div class="wh-code-card">
         <div class="wh-code-head">
           <span>完整回调 JSON 载荷（Envelope）</span>
           <button type="button" class="ghost sm" onclick="copyPlainText(${jsArg(formatted)}, 'JSON 载荷已复制')">${ic("i-copy")}复制 JSON</button>
@@ -15604,6 +15698,7 @@ function inspectWebhookEvent(id) {
       </div>
     </div>`;
   _uiResolve = null; _uiCancelVal = null; _uiGetVal = null;
+  loadWebhookDeliveryDetails(row.id, $("wh-delivery-list"));
   _uiOpen(`事件详情 · ${row.event_type}`, `关联对象：${[row.aggregate_type, row.aggregate_id].filter(Boolean).join(" / ") || "无"}`, {
     okText: "关闭", wide: true, icon: "i-bolt", noticeText: "", hideCancel: true,
   });
@@ -15617,6 +15712,7 @@ function inspectWebhookEvent(id) {
     retryBtn.innerHTML = `${ic("i-play")}立即重新投递`;
     retryBtn.onclick = async () => {
       await dispatchWebhookEvent(row.id, retryBtn);
+      if (fromHistory) await refreshNotificationHistory(true);
       uiModalCancel();
     };
     actions.insertBefore(retryBtn, okBtn);

@@ -2,6 +2,7 @@
 from datetime import datetime
 from importlib import import_module
 import logging
+import math
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -9,7 +10,7 @@ from sqlmodel import Session, select
 
 from app.event_center import ACCOUNT_WORK_UPSERTED, enqueue_data_event, has_webhook_subscribers
 from app.models import AccountWork, DouyinAccount
-from app.work_snapshots import channels_share_url, read_work_snapshot
+from app.work_snapshots import channels_share_url, channels_nonce, read_work_snapshot
 
 
 log = logging.getLogger("creatorhub.webhook")
@@ -80,12 +81,74 @@ def _video_url(row: AccountWork, snapshot: dict) -> str | None:
     return None
 
 
+def _webhook_duration(row: AccountWork, snapshot: dict) -> int | float | str | None:
+    if row.media_type != "video":
+        return None
+
+    # Read the snapshot directly. Platform playback parsers may round or convert units.
+    source = snapshot
+    value = None
+    if row.platform == "shipinhao":
+        from app.platforms.channels.extract import channels_first_media
+
+        media = channels_first_media(snapshot)
+        seconds = media.get("videoPlayLen")
+        if isinstance(seconds, (int, float, str)) and not isinstance(seconds, bool):
+            try:
+                milliseconds = float(seconds) * 1000
+                if math.isfinite(milliseconds) and milliseconds >= 0:
+                    return round(milliseconds)
+            except (ValueError, OverflowError):
+                pass
+        value = media.get("durationMs")
+        if value is None:
+            value = media.get("duration")
+    elif row.platform == "kuaishou":
+        photo = snapshot.get("photo")
+        if isinstance(photo, dict):
+            value = photo.get("duration")
+    else:
+        if row.platform in {"xhs", "rednote"}:
+            card = snapshot.get("note_card") or snapshot.get("noteCard")
+            if isinstance(card, dict):
+                source = card
+            info = source.get("video_info") or source.get("videoInfo")
+            if isinstance(info, dict):
+                value = info.get("duration")
+        video = source.get("video")
+        if value is None and isinstance(video, dict):
+            capa = video.get("capa")
+            if isinstance(capa, dict):
+                value = capa.get("duration")
+            if value is None:
+                value = video.get("duration")
+
+    if value is None:
+        value = source.get("duration")
+    if value is None:
+        fallback = {
+            "xhs": "video_duration", "rednote": "video_duration",
+            "instagram": "video_duration", "bilibili": "length",
+            "youtube": "lengthSeconds", "shipinhao": "durationMs",
+        }.get(row.platform)
+        if fallback:
+            value = source.get(fallback)
+    if type(value) is int or (isinstance(value, float) and math.isfinite(value)):
+        return value
+    if isinstance(value, str) and value.strip():
+        return value
+    return None
+
+
 def _account_work_data(row: AccountWork) -> dict[str, Any]:
     snapshot = read_work_snapshot(row.raw_json)
+    item_id = row.item_id
+    if row.platform == "shipinhao":
+        item_id = channels_nonce(snapshot) or item_id
     return {
         "platform": row.platform,
         "account_id": row.account_id,
-        "item_id": row.item_id,
+        "item_id": item_id,
         "desc": row.desc,
         "media_type": row.media_type,
         "publish_time": row.create_time or None,
@@ -97,6 +160,7 @@ def _account_work_data(row: AccountWork) -> dict[str, Any]:
         "share_count": row.share_count,
         "cover_url": _http_url(row.cover_url),
         "video_url": _video_url(row, snapshot),
+        "duration": _webhook_duration(row, snapshot),
         "share_url": (channels_share_url(snapshot) or None) if row.platform == "shipinhao" else None,
     }
 

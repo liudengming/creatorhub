@@ -18,6 +18,20 @@ def douyin_work_is_private(snapshot: str) -> bool:
     return isinstance(status, dict) and status.get("private_status") in (1, "1")
 
 
+def channels_nonce(work: dict) -> str:
+    value = work.get("objectNonce")
+    return str(value).strip() if type(value) in (str, int) else ""
+
+
+def channels_object_id(work: dict, fallback: str) -> str:
+    """The creator API uses objectId even when AccountWork stores objectNonce."""
+    for key in ("objectId", "exportId", "id"):
+        value = str(work.get(key) or "").strip()
+        if value and value != "0":
+            return value
+    return fallback
+
+
 def channels_share_url(work: Mapping[str, Any]) -> str:
     link = normalize_channels_share_url(work.get("share_url"))
     if link:

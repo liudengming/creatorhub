@@ -218,6 +218,29 @@ def _auto_migrate(engine):
                 existing_indexes.add(index.name)
 
 
+def _migrate_channels_work_ids(connection):
+    """Update legacy creator IDs in place, without merging conflicting rows."""
+    from .work_snapshots import channels_nonce, channels_object_id, read_work_snapshot
+
+    occupied = set()
+    changes = []
+    for pk, account, old, raw in connection.execute(text(
+        "SELECT id, account_id, item_id, raw_json FROM accountwork WHERE platform='shipinhao'"
+    )):
+        occupied.add((account, old))
+        snapshot = read_work_snapshot(raw)
+        nonce = channels_nonce(snapshot)
+        if nonce and old != nonce and old == channels_object_id(snapshot, ""):
+            changes.append((pk, account, old, nonce))
+    for pk, account, old, nonce in changes:
+        if (account, nonce) in occupied:
+            continue
+        connection.execute(text(
+            "UPDATE accountwork SET item_id=:nonce WHERE id=:pk AND item_id=:old"
+        ), {"nonce": nonce, "pk": pk, "old": old})
+        occupied.add((account, nonce))
+
+
 def init_db(db_path: str):
     global _engine
     _engine = create_engine(
@@ -245,6 +268,7 @@ def init_db(db_path: str):
     SQLModel.metadata.create_all(_engine)
     _auto_migrate(_engine)
     with _engine.begin() as connection:
+        _migrate_channels_work_ids(connection)
         connection.execute(text("""
             UPDATE publishtask SET scheduled_at_is_utc = 1
             WHERE scheduled_at IS NULL AND COALESCE(scheduled_at_is_utc, 0) = 0

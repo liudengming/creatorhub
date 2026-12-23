@@ -7,16 +7,19 @@ from fnmatch import fnmatchcase
 import hashlib
 import hmac
 import json
+import logging
 import re
 import time
 from typing import Any
+from urllib.parse import urlsplit, parse_qsl
 from uuid import uuid4
 
 from fastapi import HTTPException
+from sqlalchemy import delete
 from sqlmodel import Session, select
 
 from .db import get_session
-from .models import WebhookEvent, WebhookSubscription
+from .models import WebhookDelivery, WebhookEvent, WebhookSubscription
 
 MASK = "********"
 MAX_WEBHOOK_EVENTS = 500
@@ -153,6 +156,22 @@ def _redact_webhook_text(text: str, secret: str, headers: dict[str, str]) -> str
     return result[:600]
 
 
+def delete_webhook_history(session: Session, ids: list[int]) -> None:
+    for offset in range(0, len(ids), 500):
+        batch = ids[offset:offset + 500]
+        session.execute(delete(WebhookDelivery).where(WebhookDelivery.event_id.in_(batch)))
+        session.execute(delete(WebhookEvent).where(WebhookEvent.id.in_(batch)))
+
+
+def _destination(url: str) -> str:
+    # Paths and query strings often contain receiver tokens.
+    try:
+        parts = urlsplit(url)
+        return f"{parts.scheme}://{parts.netloc.rsplit('@', 1)[-1]}"
+    except ValueError:
+        return ""
+
+
 def _prune_old_events(session: Session, *, data_events: bool = False) -> None:
     is_data_event = WebhookEvent.event_type.startswith("data.")
     overflow = session.exec(
@@ -164,10 +183,7 @@ def _prune_old_events(session: Session, *, data_events: bool = False) -> None:
         .limit(100)
     ).all()
     if overflow:
-        for old_id in overflow:
-            stale = session.get(WebhookEvent, old_id)
-            if stale is not None:
-                session.delete(stale)
+        delete_webhook_history(session, list(overflow))
         session.commit()
 
 
@@ -257,6 +273,7 @@ async def send_webhook_request(
     url: str,
     secret: str = "",
     custom_headers: dict[str, str] | None = None,
+    verify_ssl: bool = True,
     timeout_seconds: int = 10,
     envelope: dict[str, Any],
 ) -> dict[str, Any]:
@@ -279,16 +296,31 @@ async def send_webhook_request(
         "x-creatorhub-timestamp": timestamp,
         "x-creatorhub-signature-256": "sha256=" + signature,
     }
+
+    def safe_preview(text: str) -> str:
+        text = text.replace(url, _destination(url)).replace(signature, MASK)
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            return "无效的 Webhook 地址"
+        tokens = [v for _, v in parse_qsl(parts.query) if v]
+        tokens.extend(v for v in headers_map.values() if v)
+        tokens.extend(part for part in parts.path.split("/") if len(part) >= 12)
+        for value in sorted(set(tokens), key=len, reverse=True):
+            text = text.replace(value, MASK)
+        return _redact_webhook_text(text, secret, headers_map)
+
     started = time.perf_counter()
     try:
         async with httpx.AsyncClient(
             timeout=float(normalize_timeout(timeout_seconds)),
+            verify=verify_ssl,
             follow_redirects=False,
             trust_env=False,
         ) as client:
             response = await client.post(url, content=body, headers=req_headers)
         latency_ms = max(1, int((time.perf_counter() - started) * 1000))
-        preview = _redact_webhook_text((response.text or "").strip()[:240], secret, headers_map)
+        preview = safe_preview(response.text.strip())[:240]
         if 200 <= response.status_code < 300:
             return {
                 "ok": True,
@@ -314,7 +346,7 @@ async def send_webhook_request(
             "ok": False,
             "status_code": 0,
             "latency_ms": latency_ms,
-            "error": _redact_webhook_text(f"{type(exc).__name__}: {exc}", secret, headers_map),
+            "error": safe_preview(f"{type(exc).__name__}: {exc}"),
             "response_preview": "",
         }
 
@@ -324,6 +356,7 @@ async def test_webhook_subscription(
     url: str,
     secret: str = "",
     custom_headers: dict[str, str] | None = None,
+    verify_ssl: bool = True,
     timeout_seconds: int = 10,
     subscription_id: int | None = None,
     subscription_name: str = "",
@@ -346,6 +379,7 @@ async def test_webhook_subscription(
         url=url,
         secret=secret,
         custom_headers=custom_headers,
+        verify_ssl=verify_ssl,
         timeout_seconds=timeout_seconds,
         envelope=envelope,
     )
@@ -375,6 +409,7 @@ async def dispatch_event(event_id: int) -> dict:
                 "url": row.url,
                 "secret": row.secret or "",
                 "headers": parse_headers(row.headers_json),
+                "verify_ssl": row.verify_ssl is not False,
                 "timeout_seconds": normalize_timeout(row.timeout_seconds),
             }
             for row in session.exec(
@@ -417,10 +452,12 @@ async def dispatch_event(event_id: int) -> dict:
         }
 
     async def _send_to(sub: dict) -> tuple[dict, dict]:
+        sub["sent_at"] = datetime.utcnow()
         res = await send_webhook_request(
             url=sub["url"],
             secret=sub["secret"],
             custom_headers=sub["headers"],
+            verify_ssl=sub["verify_ssl"],
             timeout_seconds=sub["timeout_seconds"],
             envelope=envelope,
         )
@@ -432,7 +469,19 @@ async def dispatch_event(event_id: int) -> dict:
     now = datetime.utcnow()
 
     with get_session() as session:
+        event = session.get(WebhookEvent, event_id)
+        if event is None or event.created_at.isoformat() + "Z" != envelope["created_at"]:
+            return {"ok": False, "error": "事件已被删除"}
+        event.attempts += 1
+        deliveries = []
         for sub, res in outcomes:
+            deliveries.append(WebhookDelivery(
+                event_id=event_id, subscription_id=sub["id"], subscription_name=sub["name"],
+                destination=_destination(sub["url"]), attempt=event.attempts, sent_at=sub["sent_at"],
+                ok=res["ok"], status_code=res.get("status_code") or 0,
+                latency_ms=res.get("latency_ms") or 0, error=res.get("error", "")[:600],
+                response_preview=res.get("response_preview", "")[:240],
+            ))
             if res["ok"]:
                 delivered += 1
             else:
@@ -445,11 +494,6 @@ async def dispatch_event(event_id: int) -> dict:
                 row.last_sent_at = now
                 session.add(row)
 
-        event = session.get(WebhookEvent, event_id)
-        if event is None:
-            session.commit()
-            return {"ok": False, "error": "事件已被删除"}
-        event.attempts += 1
         event.delivered_count = delivered
         event.last_error = "\n".join(errors)[-2000:]
         if delivered == len(matched):
@@ -460,6 +504,13 @@ async def dispatch_event(event_id: int) -> dict:
         else:
             event.status = "failed"
         session.add(event)
+        # A history failure must not cause a successful callback to be sent again.
+        session.flush()
+        try:
+            with session.begin_nested():
+                session.add_all(deliveries)
+        except Exception:
+            logging.getLogger(__name__).exception("Webhook 投递明细写入失败 event_id=%s", event_id)
         session.commit()
         return {
             "ok": not errors,

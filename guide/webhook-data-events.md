@@ -4,7 +4,7 @@
 
 ## 订阅绑定账号作品
 
-打开「通知渠道 → Webhook 事件中心」，填写 HTTP 回调地址和密钥，关闭「订阅全部业务事件」，点击预设「仅绑定账号作品」。也可以通过订阅 API 提交 `event_types: ["data.account_work.upserted"]`。数据事件需要按完整事件名订阅，已有的 `*` 和其他通配符订阅继续接收原有业务事件。
+打开「通知渠道 → Webhook 事件中心」，填写 HTTP 回调地址和密钥，新建时默认「订阅全部事件」，包含绑定账号作品同步。关闭后清空勾选，可点击预设「仅绑定账号作品」。也可以通过订阅 API 提交 `event_types: ["data.account_work.upserted"]`。全选保存为 `["*", "data.account_work.upserted"]`。数据事件需要按完整事件名订阅，已有的 `*` 和其他通配符订阅继续接收原有业务事件。
 
 启用订阅后，手动同步、作品健康巡检、账号范围增长监控写入作品时，新增作品或对外字段变化会产生事件。重复同步相同数据、仅刷新采集时间、仅修改原始 JSON 中未导出的字段，都不会产生事件。启用订阅本身不会回填历史作品。
 
@@ -55,7 +55,7 @@ CreatorHub 将任意 HTTP `2xx` 视为投递成功。其他状态、连接错误
   "id": 1042,
   "type": "data.account_work.upserted",
   "aggregate_type": "account_work",
-  "aggregate_id": "shipinhao:17:123456",
+  "aggregate_id": "shipinhao:17:987654",
   "created_at": "2026-12-17T04:00:01Z",
   "data": {
     "schema_version": 1,
@@ -67,7 +67,7 @@ CreatorHub 将任意 HTTP `2xx` 视为投递成功。其他状态、连接错误
     "record": {
       "platform": "WECHAT_CHANNELS",
       "account_id": 17,
-      "item_id": "123456",
+      "item_id": "987654",
       "desc": "作品文案",
       "media_type": "video",
       "publish_time": 1797476400,
@@ -79,6 +79,7 @@ CreatorHub 将任意 HTTP `2xx` 视为投递成功。其他状态、连接错误
       "share_count": 20,
       "cover_url": "https://cdn.example.com/cover.jpg",
       "video_url": null,
+      "duration": 12500,
       "share_url": "https://weixin.qq.com/sph/example",
       "author": {
         "account_id": 17,
@@ -98,7 +99,7 @@ CreatorHub 将任意 HTTP `2xx` 视为投递成功。其他状态、连接错误
 | `id`、`created_at` | 实例内整数事件 ID，以及事件入队时间（ISO 8601 UTC） |
 | `type` | 订阅使用的事件名。此事件固定为 `data.account_work.upserted` |
 | `aggregate_type` | 固定为 `account_work` |
-| `aggregate_id` | 当前实例内的作品标识，格式为 `内部平台编码:本地账号ID:平台作品ID`。来源有多个实例时，接收端需为每个实例提供独立的命名空间 |
+| `aggregate_id` | 当前实例内的作品标识，格式为 `内部平台编码:本地账号ID:平台作品ID`。微信视频号使用与 `record.item_id` 一致的作品标识，优先取 `objectNonce`。来源有多个实例时，接收端需为每个实例提供独立的命名空间 |
 | `data.schema_version` | 对应数据类型的消息格式版本，首版为整数 `1` |
 | `data.event_id` | 每条数据事件的 UUID，同一条事件的重试沿用该 ID，接收端可用它去重 |
 | `data.data_type`、`data.operation` | 此事件固定为 `account_work` 和 `upsert` |
@@ -106,11 +107,12 @@ CreatorHub 将任意 HTTP `2xx` 视为投递成功。其他状态、连接错误
 | `data.observed_at` | 本次采集时间，ISO 8601 UTC。重试及并行采集可能导致消息乱序，接收端可用它判断数据新旧 |
 | `data.record` | 作品当次对外字段快照。互动数沿用 `accountwork` 已保存的值。旧记录或缺失指标可能沿用数据库默认的 0 |
 | `record.platform` | 对外平台编码。抖音 `DOUYIN`、快手 `KUAISHOU`、小红书 `XIAOHONGSHU`、微信视频号 `WECHAT_CHANNELS`。其他平台沿用原编码 |
-| `record.account_id`、`item_id` | 本地绑定账号 ID（整数）和平台作品 ID（字符串）。保留作品 ID 字符串类型，避免长数字转型时丢失精度 |
+| `record.account_id`、`item_id` | 本地绑定账号 ID（整数）和平台作品 ID（字符串）。微信视频号优先使用原始数据的 `objectNonce`，缺失或为空时回退到本地保存的作品 ID。请勿用该字段重新拼接 `aggregate_id`。保留作品 ID 字符串类型，避免长数字转型时丢失精度 |
 | `record.desc`、`media_type`、`status` | 作品文案、媒体类型（如 `video`、`images`）和平台状态，均为字符串。文案与状态可为空字符串，状态取值随平台变化 |
 | `record.publish_time` | 平台发布时间，Unix 秒，未取到时为 `null` |
 | `record.play_count`、`like_count`、`comment_count`、`collect_count`、`share_count` | 播放、点赞、评论、收藏、分享计数，均为整数快照。缺失指标可能为 `0`，计数可能下降，接收时按快照覆盖 |
 | `record.cover_url` | 已保存的 HTTP(S) 封面图片地址，缺失时为 `null` |
+| `record.duration` | 视频时长。微信视频号的 `videoPlayLen` 从秒转换为整数毫秒（例如 12.5 秒推送 12500），`durationMs` 直接透传。其他来源保留原始值和类型（数字或字符串）。图文或缺少时长时为 `null`。即使没有视频直链也可能有时长 |
 | `record.video_url` | 从已保存的作品快照提取的 HTTP(S) 视频直链。图文、无直链、需解密或音视频分轨时为 `null`。平台直链可能过期，或需要平台的请求头和登录态 |
 | `record.share_url` | 当前仅输出已保存且已校验的视频号分享链接，其他情况为 `null` |
 | `record.author` | 对应绑定账号的资料快照。账号资料不存在时为 `null`，单独修改账号资料不会触发作品事件 |
@@ -120,7 +122,7 @@ CreatorHub 将任意 HTTP `2xx` 视为投递成功。其他状态、连接错误
 
 正常情况下，作品与事件在同一 SQLite 事务中保存。事件写入在独立的事务保存点内执行，事件写入失败时会记录错误并继续保存作品，本批未成功入队的事件不会自动补发。事件正文只包含上面列出的作品字段。接收端用原始请求体校验 `X-CreatorHub-Signature-256`，成功持久化后返回 HTTP `2xx`。数据事件和业务通知分别扫描及投递，并分别保留近期已完成记录。后台会重试失败事件，自动投递最多尝试 5 次。多订阅方部分成功时，已经成功的接收方也可能收到重试，按 `data.event_id` 去重即可。
 
-`cover_url`、`video_url` 和 `author` 是版本 1 的新增可空字段。升级前已经入队的消息可能没有这些字段，接收端应兼容字段缺失。
+`cover_url`、`video_url`、`duration` 和 `author` 是版本 1 的新增可空字段。升级前已经入队的消息可能没有这些字段，接收端应兼容字段缺失。
 
 四个平台的出口编码同时用于 `record.platform` 和 `record.author.platform`。已经入队的历史消息保留入队时的编码。
 
@@ -128,9 +130,11 @@ CreatorHub 将任意 HTTP `2xx` 视为投递成功。其他状态、连接错误
 
 1. 通过回调路径或该路由对应的密钥配置识别来源实例。消息体没有实例 ID。多个 CreatorHub 实例可使用不同的回调路径，分别配置密钥。
 2. 按 `type` 分发事件。此事件按 `data.schema_version = 1` 解析，允许新增字段和历史消息缺少可选字段。
-3. 在同一个数据库事务里，用 `(来源实例, data.event_id)` 唯一索引登记收件，再用 `(来源实例, aggregate_id)` 定位作品。已登记的事件直接确认。
+3. 在同一个数据库事务里，用 `(来源实例, data.event_id)` 唯一索引登记收件，再用 `(来源实例, aggregate_id)` 定位作品。已登记的事件直接确认。升级前已入队的视频号事件可能仍使用 `objectId`。若下游已按旧键保存作品，请先建立新旧键映射，避免重复建档。
 4. 对作品做原子 upsert。先将 `data.observed_at` 解析成 UTC 时间，旧于已保存快照时仅登记收件。相同采集时间可用同一来源的外层 `id` 作为接收端的比较规则。计数使用快照值覆盖，无需累加。
 5. 提交成功后返回 `204`。需要异步处理时，可以先把完整事件写入持久化收件表或消息队列再确认，由消费者执行同样的幂等和顺序判断。
+
+在「通知渠道 → 推送记录」选择「Webhook 投递明细」，可按订阅和结果筛选最近 300 条请求。在「Webhook 事件中心 → 详情」可查看同一事件各次投递的订阅名称、接收主机、时间、耗时、状态码及响应摘要。明细随事件清理，升级前的记录不回填，连通性测试不计入事件明细。
 
 此事件仅覆盖新增和更新。作品下架、删除或历史全量导入需要另行约定。后台每轮投递结束后等待约 15 秒再扫描，实际到达时间取决于积压和回调耗时。达到 5 次自动尝试后，可在 Webhook 事件中心对保留的事件手动重试。
 
