@@ -114,7 +114,7 @@ CreatorHub 将任意 HTTP `2xx` 视为投递成功。其他状态、连接错误
 | `record.cover_url` | 已保存的 HTTP(S) 封面图片地址，缺失时为 `null` |
 | `record.duration` | 视频时长。微信视频号的 `videoPlayLen` 从秒转换为整数毫秒（例如 12.5 秒推送 12500），`durationMs` 直接透传。其他来源保留原始值和类型（数字或字符串）。图文或缺少时长时为 `null`。即使没有视频直链也可能有时长 |
 | `record.video_url` | 从已保存的作品快照提取的 HTTP(S) 视频直链。图文、无直链、需解密或音视频分轨时为 `null`。平台直链可能过期，或需要平台的请求头和登录态 |
-| `record.share_url` | 当前仅输出已保存且已校验的视频号分享链接，其他情况为 `null` |
+| `record.share_url` | 抖音视频使用 `https://www.douyin.com/video/{item_id}`，图文使用 `https://www.douyin.com/note/{item_id}`，均不携带原始分享参数。快手视频和图文使用 `https://www.kuaishou.com/short-video/{item_id}`。小红书图文和视频使用 `https://www.xiaohongshu.com/explore/{item_id}`，有 `xsec_token` 时附加该参数和可用的原始 `xsec_source`。微信视频号使用已保存且已校验的分享链接，其他情况为 `null` |
 | `record.author` | 对应绑定账号的资料快照。账号资料不存在时为 `null`，单独修改账号资料不会触发作品事件 |
 | `record.author.account_id`、`platform` | 当前实例的本地账号 ID 和平台，与作品外层字段一致 |
 | `record.author.platform_user_id` | 已保存的平台用户标识，优先使用平台账号的 `sec_uid`，其次使用 `uid` |

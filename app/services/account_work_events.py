@@ -10,7 +10,8 @@ from sqlmodel import Session, select
 
 from app.event_center import ACCOUNT_WORK_UPSERTED, enqueue_data_event, has_webhook_subscribers
 from app.models import AccountWork, DouyinAccount
-from app.work_snapshots import channels_share_url, channels_nonce, read_work_snapshot
+from app.services.account_work_links import build_share_url
+from app.work_snapshots import channels_nonce, read_work_snapshot
 
 
 log = logging.getLogger("creatorhub.webhook")
@@ -161,7 +162,7 @@ def _account_work_data(row: AccountWork) -> dict[str, Any]:
         "cover_url": _http_url(row.cover_url),
         "video_url": _video_url(row, snapshot),
         "duration": _webhook_duration(row, snapshot),
-        "share_url": (channels_share_url(snapshot) or None) if row.platform == "shipinhao" else None,
+        "share_url": build_share_url(row, snapshot),
     }
 
 

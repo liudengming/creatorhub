@@ -7890,6 +7890,22 @@ function hubGridEmpty(text, sub = "") {
 }
 
 // ── 我的作品 ──
+async function exportMyWorks(btn) {
+  const accountId = HUB_ACC;
+  if (!accountId) return toast("请先选择账号", "err");
+  await withBusy(btn, "导出中", async () => {
+    try {
+      await _downloadExcelReport(
+        "/api/reports/account-works.xlsx?account_id=" + encodeURIComponent(accountId),
+        "creatorhub_account_works_" + accountId + ".xlsx",
+      );
+      toast("已导出该账号全部已同步作品", "ok");
+    } catch (e) {
+      toast("作品导出失败：" + e.message, "err");
+    }
+  });
+}
+
 async function refreshMyWorks() {
   const isCurrent = beginViewRequest("my-works", () => String(HUB_ACC));
   const grid = $("mw-grid"); if (!grid) return;

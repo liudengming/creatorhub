@@ -545,9 +545,10 @@
       </div>
 
       <div data-hubpanel="myworks">
-        <div style="display:flex;gap:12px;align-items:flex-start;margin-bottom:12px">
-          <div class="hint" style="margin:0;flex:1">点「同步作品」用当前账号登录态读取自己的已发布作品。TikTok 会打开本账号公开主页，并同时读取作品接口、页面内嵌数据和可见作品卡。计数只统计当前所选账号。</div>
-          <button class="ghost sm" style="flex:0 0 auto" onclick="syncMyWorks()"><svg><use href="#i-download"/></svg>同步作品</button>
+        <div style="display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap;margin-bottom:12px">
+          <div class="hint" style="margin:0;flex:1 1 260px">点「同步作品」用当前账号登录态读取自己的已发布作品。TikTok 会打开本账号公开主页，并同时读取作品接口、页面内嵌数据和可见作品卡。计数只统计当前所选账号。</div>
+          <button class="ghost sm" style="flex:0 0 auto" onclick="exportMyWorks(this)" title="导出当前账号已同步的全部作品为 Excel"><svg><use href="#i-download"/></svg>导出全部作品</button>
+          <button class="ghost sm" style="flex:0 0 auto" onclick="syncMyWorks()"><svg><use href="#i-refresh"/></svg>同步作品</button>
         </div>
         <div id="mw-grid" class="xhs-grid"></div>
       </div>

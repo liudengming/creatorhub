@@ -647,3 +647,19 @@ def export_danmaku_report(
         ]),
     )
     return metadata_service._report_download(payload, "danmaku")
+
+
+@router.get("/api/reports/account-works.xlsx")
+def export_account_works_report(account_id: int):
+    from app.models import AccountWork, DouyinAccount
+    from app.reporting import build_account_works_report
+
+    with get_session() as session:
+        account = session.get(DouyinAccount, account_id)
+        if account is None:
+            raise HTTPException(404, "账号不存在")
+        query = (select(AccountWork).where(AccountWork.account_id == account_id)
+                 .order_by(AccountWork.create_time.desc(), AccountWork.id.desc()))
+        works = session.exec(query.execution_options(yield_per=200))
+        payload = build_account_works_report(account.nickname, works)
+    return metadata_service._report_download(payload, f"account_works_{account_id}")

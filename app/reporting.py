@@ -1844,3 +1844,28 @@ def build_feed_works_report(
     output = BytesIO()
     workbook.save(output)
     return output.getvalue()
+
+
+def build_account_works_report(nickname: str, works: Iterable[Any]) -> bytes:
+    from app.services.account_work_links import build_share_url
+    from app.work_snapshots import read_work_snapshot
+
+    workbook = Workbook()
+    workbook.remove(workbook.active)
+    rows = (
+        (w.platform, w.account_id, nickname, w.item_id, w.desc, w.media_type,
+         _timestamp(w.create_time), w.status, w.play_count, w.like_count,
+         w.comment_count, w.collect_count, w.share_count,
+         build_share_url(w, read_work_snapshot(w.raw_json)), w.cover_url)
+        for w in works
+    )
+    _write_table(
+        workbook, "我的作品",
+        ["平台", "账号ID", "账号昵称", "作品ID", "作品文案", "类型", "发布时间", "状态",
+         "播放量", "点赞", "评论", "收藏", "分享", "分享链接", "封面地址"],
+        rows, widths=[16, 12, 22, 30, 54, 12, 23, 14, 14, 12, 12, 12, 12, 40, 40],
+        date_columns={7}, number_columns=set(range(9, 14)), link_columns={14},
+    )
+    output = BytesIO()
+    workbook.save(output)
+    return output.getvalue()

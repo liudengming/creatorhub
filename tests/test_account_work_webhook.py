@@ -30,6 +30,40 @@ class AccountWorkWebhookTests(unittest.IsolatedAsyncioTestCase):
             ))
             session.commit()
 
+    def test_xhs_share_url(self):
+        base = "https://www.xiaohongshu.com/explore/abc"
+        for media, raw, stored, suffix in [
+            ("video", {"xsec_token": "a+b=", "xsec_source": "pc_creatormng"}, "old",
+             "?xsec_token=a%2Bb%3D&xsec_source=pc_creatormng"),
+            ("images", {"note_card": {"xsecToken": "abc", "xsecSource": "app_share"}}, "",
+             "?xsec_token=abc&xsec_source=app_share"),
+            ("images", {}, "stored", "?xsec_token=stored"),
+            ("video", {"xsec_source": "app_share"}, "", ""),
+        ]:
+            with self.subTest(media=media, suffix=suffix):
+                row = AccountWork(platform="xhs", account_id=1, item_id="abc", media_type=media,
+                                  raw_json=json.dumps(raw), xsec_token=stored)
+                self.assertEqual(_account_work_data(row)["share_url"], base + suffix)
+
+    def test_douyin_video_share_url_uses_work_id(self):
+        row = AccountWork(platform="douyin", account_id=1, item_id="7722049168763555091",
+                          media_type="video", raw_json='{"share_url":"https://www.iesdouyin.com/share/video/7722049168763555091/?did=test"}')
+        expected = "https://www.douyin.com/video/7722049168763555091"
+        self.assertEqual(_account_work_data(row)["share_url"], expected)
+        row.raw_json = "{}"
+        self.assertEqual(_account_work_data(row)["share_url"], expected)
+        row.media_type = "images"
+        self.assertEqual(_account_work_data(row)["share_url"], "https://www.douyin.com/note/7722049168763555091")
+
+    def test_kuaishou_share_urls_and_fallbacks(self):
+        for media in ("images", "video"):
+            row = AccountWork(platform="kuaishou", account_id=1, item_id="3xabc", media_type=media)
+            self.assertEqual(_account_work_data(row)["share_url"], "https://www.kuaishou.com/short-video/3xabc")
+            row.item_id = ""
+            self.assertIsNone(_account_work_data(row)["share_url"])
+        row = AccountWork(platform="unknown", account_id=1, item_id="123")
+        self.assertIsNone(_account_work_data(row)["share_url"])
+
     def test_all_events_preserves_explicit_data_subscription(self):
         from app.api.notifications import _normalize_webhook_events
         from app.event_center import _subscribed
